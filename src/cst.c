@@ -96,6 +96,7 @@ static void	cst_exit(char *errmsg, int ec)
 	cst_free();
 	if (errmsg != NULL)
 		printf(CST_RED"CST Error"CST_GRAY": "CST_BRED"%s"CST_RES"\n", errmsg);
+	fflush(stdout);
 	_exit(ec);
 }
 
@@ -145,8 +146,10 @@ static void cst_run_hook(cst_hook *lst, const char *category)
 
 static bool cst_run_test(cst_test *test)
 {
-	pid_t	pid = fork();
+	pid_t	pid;
 
+	fflush(stdout);
+	pid = fork();
 	if (pid == -1)
 		cst_exit("Failed to fork", 2);
 	if (pid == 0) {
