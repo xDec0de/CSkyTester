@@ -34,7 +34,9 @@ all: $(STATIC) $(SHARED)
 $(OBJ_DIR)/%.o: $(SRC_DIR)/%.c
 	@mkdir -p $(dir $@)
 	@echo "🔧 Compiling $<..."
-	@$(CC) $(CFLAGS) -c $< -o $@
+	@$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
+
+-include $(OBJS:.o=.d)
 
 $(STATIC): $(OBJS)
 	@echo "📦 Creating static library..."
