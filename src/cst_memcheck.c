@@ -5,6 +5,7 @@
 #include <string.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <pthread.h>
 
 /*
  - From cst.c
@@ -22,6 +23,7 @@ typedef struct cst_alloc {
 	const char *file;
 	int line;
 	bool freed;
+	int forks; // The owner's g_forks, as forks inherit the list but not the duty to free it
 	struct cst_alloc *prev;  // Newest first, what the leak report walks
 	struct cst_alloc *next;
 	struct cst_alloc *chain; // Same bucket
@@ -45,10 +47,24 @@ static cst_alloc_list g_freed;
 static size_t g_held = 0;
 static cst_alloc *g_buckets[CST_BUCKETS];
 static bool g_memcheck_enabled = true;
+static int g_forks = 0; // How many forks away from the runner this process is
 
 static cst_alloc **bucket_of(const void *ptr) {
 	// Multiplied to spread them, as blocks are often a power of 2 apart
 	return &g_buckets[((uint64_t) (uintptr_t) ptr * 0x9E3779B97F4A7C15) >> 48];
+}
+
+/*
+ - Helpers: Forks
+ */
+
+static void on_forked(void) {
+	g_forks++;
+}
+
+__attribute__((constructor))
+static void init_forks(void) {
+	pthread_atfork(NULL, NULL, on_forked);
 }
 
 /*
@@ -80,7 +96,7 @@ static void list_remove(cst_alloc_list *list, cst_alloc *node) {
  - Helpers: Tracking
  */
 
-static void track_alloc(void *ptr, size_t size, const char *file, int line) {
+static void track_alloc(void *ptr, size_t size, int forks, const char *file, int line) {
 	if (!ptr || !g_memcheck_enabled)
 		return;
 	
@@ -96,6 +112,7 @@ static void track_alloc(void *ptr, size_t size, const char *file, int line) {
 	node->file = file;
 	node->line = line;
 	node->freed = false;
+	node->forks = forks;
 	list_add(&g_allocs, node);
 
 	cst_alloc **bucket = bucket_of(ptr);
@@ -174,13 +191,13 @@ void cst_release_freed(void) {
 
 void* cst_malloc_impl(size_t size, const char *file, int line) {
 	void *ptr = malloc(size);
-	track_alloc(ptr, size, file, line);
+	track_alloc(ptr, size, g_forks, file, line);
 	return ptr;
 }
 
 void* cst_calloc_impl(size_t nmemb, size_t size, const char *file, int line) {
 	void *ptr = calloc(nmemb, size);
-	track_alloc(ptr, nmemb * size, file, line);
+	track_alloc(ptr, nmemb * size, g_forks, file, line);
 	return ptr;
 }
 
@@ -194,15 +211,15 @@ void* cst_realloc_impl(void *ptr, size_t size, const char *file, int line) {
 	}
 	if (!node) {
 		new_ptr = realloc(ptr, size);
-		track_alloc(new_ptr, size, file, line);
+		track_alloc(new_ptr, size, g_forks, file, line);
 		return new_ptr;
 	}
 	new_ptr = malloc(size);
 	if (!new_ptr)
 		return NULL; // The original block is still valid
 	memcpy(new_ptr, ptr, node->size < size ? node->size : size);
+	track_alloc(new_ptr, size, node->forks, file, line);
 	hold_freed(node);
-	track_alloc(new_ptr, size, file, line);
 	return new_ptr;
 }
 
@@ -221,12 +238,18 @@ void cst_free_impl(void *ptr, const char *file, int line) {
  - Public API: Manual leak checking
  */
 
+static cst_alloc *next_leak(cst_alloc *node) {
+	while (node && node->forks != g_forks)
+		node = node->next;
+	return node;
+}
+
 bool cst_has_leaks(void) {
-	return g_allocs.newest != NULL;
+	return next_leak(g_allocs.newest) != NULL;
 }
 
 void cst_print_leaks(void) {
-	if (!g_allocs.newest)
+	if (!cst_has_leaks())
 		return;  // Silent if no leaks
 	
 	size_t total_leaked = 0;
@@ -234,7 +257,7 @@ void cst_print_leaks(void) {
 	
 	fprintf(stderr, CST_BRED"💧 %s "CST_GRAY"-"CST_RED" Memory leaks detected"CST_GRAY":"CST_RES"\n", CST_TEST_NAME);
 	
-	for (cst_alloc *a = g_allocs.newest; a; a = a->next) {
+	for (cst_alloc *a = next_leak(g_allocs.newest); a; a = next_leak(a->next)) {
 		fprintf(stderr, CST_GRAY"  - "CST_BRED"%zu bytes "CST_RED"at %s:%d"CST_RES"\n",
 				a->size, a->file, a->line);
 		total_leaked += a->size;
@@ -258,7 +281,7 @@ void cst_check_leaks_before_exit(void) {
 	if (!g_memcheck_enabled)
 		return;
 	
-	if (g_allocs.newest) {
+	if (cst_has_leaks()) {
 		cst_print_leaks();
 		
 		// Clean list to avoid double reports
@@ -276,8 +299,6 @@ void cst_check_leaks_before_exit(void) {
 __attribute__((destructor))
 static void cst_report_leaks(void) {
 	// This only runs if the process exits without calling cst_check_leaks_before_exit
-	if (!g_memcheck_enabled || !g_allocs.newest)
-		return;
-	
-	cst_print_leaks();
+	if (g_memcheck_enabled)
+		cst_print_leaks();
 }

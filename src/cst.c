@@ -278,12 +278,16 @@ static size_t	cst_run_tests() {
 		if (!test->executed)
 			cst_run_test_category(test->category, &failed);
 	cst_run_hook(CST_AFTER_ALL, NULL);
-	if (failed == 0)
+	bool hooks_leaked = cst_has_leaks();
+	CST_TEST_NAME = "Hooks";
+	cst_print_leaks();
+	if (failed == 0 && !hooks_leaked)
 		printf(CST_BGREEN "\n✅ All %zu tests passed!", total);
 	else
-		printf(CST_BRED "\n❌ Failed " CST_BYELLOW "%zu" CST_GRAY "/" CST_YELLOW "%zu" CST_BRED " test(s)", failed, total);
+		printf(CST_BRED "\n❌ Failed " CST_BYELLOW "%zu" CST_GRAY "/" CST_YELLOW "%zu" CST_BRED " test(s)%s", failed, total,
+			hooks_leaked ? ", hooks leaked memory" : "");
 	printf(CST_GRAY " - " CST_YELLOW "%zums" CST_RES "\n", (cst_now_ms() - CST_START_DATE));
-	return failed;
+	return failed + hooks_leaked;
 }
 
 /*
