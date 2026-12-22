@@ -1,3 +1,4 @@
+#define CST_NO_MEMCHECK // The runner's own allocations are not the tests' to answer for
 #include "cst.h"
 #include <stdbool.h>
 #include <time.h>
@@ -65,30 +66,26 @@ bool	cst_is_on_test(void)
  - Program exit util
  */
 
-static cst_hook *cst_free_hook(cst_hook *lst)
+static void cst_free_hooks(cst_hook **lst)
 {
-	if (lst == NULL)
-		return (NULL);
-	for (cst_hook *hook = lst, *tmp; hook != NULL; hook = tmp) {
+	for (cst_hook *hook = *lst, *tmp; hook != NULL; hook = tmp) {
 		tmp = hook->next;
 		free(hook);
 	}
-	return (NULL);
+	*lst = NULL;
 }
 
 static void cst_free(void)
 {
-	if (CST_TESTS != NULL) {
-		for (cst_test *test = CST_TESTS, *tmp; test != NULL; test = tmp) {
-			tmp = test->next;
-			free(test);
-		}
-		CST_TESTS = NULL;
+	for (cst_test *test = CST_TESTS, *tmp; test != NULL; test = tmp) {
+		tmp = test->next;
+		free(test);
 	}
-	CST_AFTER_ALL = cst_free_hook(CST_AFTER_ALL);
-	CST_AFTER_EACH = cst_free_hook(CST_AFTER_EACH);
-	CST_BEFORE_ALL = cst_free_hook(CST_BEFORE_ALL);
-	CST_BEFORE_EACH = cst_free_hook(CST_BEFORE_EACH);
+	CST_TESTS = NULL;
+	cst_free_hooks(&CST_AFTER_ALL);
+	cst_free_hooks(&CST_AFTER_EACH);
+	cst_free_hooks(&CST_BEFORE_ALL);
+	cst_free_hooks(&CST_BEFORE_EACH);
 }
 
 static void	cst_exit(char *errmsg, int ec)
@@ -129,17 +126,54 @@ static void	*cst_malloc(size_t size)
 }
 
 /*
+ - Assertion outcome
+ */
+
+void cst_assert_pass(void)
+{
+	// In a hook this would end the runner itself with a success exit code
+	if (!CST_ON_TEST)
+		cst_exit("Assertions can't be used inside hooks", 1);
+	CST_FAIL_TIP = NULL;
+	cst_check_leaks_before_exit();
+	fprintf(stderr, CST_GREEN"✅ %s\n"CST_RES, CST_TEST_NAME);
+	exit(EXIT_SUCCESS);
+}
+
+void cst_assert_fail(void)
+{
+	cst_check_leaks_before_exit();
+	exit(EXIT_FAILURE);
+}
+
+void cst_print_fail_begin(void)
+{
+	fprintf(stderr, CST_BRED"❌ %s"CST_RED, CST_TEST_NAME);
+	if (CST_SHOW_FAIL_DETAILS)
+		fprintf(stderr, CST_GRAY": "CST_RED);
+}
+
+void cst_print_fail_end(const char *func)
+{
+	if (CST_SHOW_FAIL_DETAILS)
+		fprintf(stderr, " from %s", func);
+	if (CST_FAIL_TIP != NULL)
+		fprintf(stderr, CST_GRAY" - "CST_RED"%s", CST_FAIL_TIP);
+	fprintf(stderr, "\n"CST_RES);
+	CST_FAIL_TIP = NULL;
+}
+
+/*
  - Test execution
  */
 
 static void cst_run_hook(cst_hook *lst, const char *category)
 {
 	for (cst_hook *hook = lst; hook != NULL; hook = hook->next) {
-		if (category == NULL && hook->category != NULL)
-			continue;
-		if (hook->category == NULL && category != NULL)
-			continue;
-		if ((hook->category == NULL && category == NULL) || strcmp(hook->category, category) == 0)
+		if (hook->category == NULL || category == NULL) {
+			if (hook->category == category)
+				hook->func();
+		} else if (strcmp(hook->category, category) == 0)
 			hook->func();
 	}
 }
@@ -232,45 +266,36 @@ static int	cst_run_tests()
  - Hook registration
  */
 
-static cst_hook *cst_register_hook(cst_hook *lst, const char *category, void (*func)(void))
+static void cst_register_hook(cst_hook **lst, const char *category, void (*func)(void))
 {
-	cst_hook	*fixture;
+	cst_hook	*hook = cst_malloc(sizeof(cst_hook));
 
-	fixture = cst_malloc(sizeof(cst_hook));
-	fixture->category = category;
-	fixture->func = func;
-	fixture->next = NULL;
-	if (lst == NULL)
-		return (fixture);
-	else {
-		for (cst_hook *tmp = lst; true; tmp = tmp->next) {
-			if (tmp->next == NULL) {
-				tmp->next = fixture;
-				break;
-			}
-		}
-		return (lst);
-	}
+	hook->category = category;
+	hook->func = func;
+	hook->next = NULL;
+	while (*lst != NULL)
+		lst = &(*lst)->next;
+	*lst = hook;
 }
 
 void cst_register_after_all(const char *category, void (*func)(void))
 {
-	CST_AFTER_ALL = cst_register_hook(CST_AFTER_ALL, category, func);
+	cst_register_hook(&CST_AFTER_ALL, category, func);
 }
 
 void cst_register_after_each(const char *category, void (*func)(void))
 {
-	CST_AFTER_EACH = cst_register_hook(CST_AFTER_EACH, category, func);
+	cst_register_hook(&CST_AFTER_EACH, category, func);
 }
 
 void cst_register_before_all(const char *category, void (*func)(void))
 {
-	CST_BEFORE_ALL = cst_register_hook(CST_BEFORE_ALL, category, func);
+	cst_register_hook(&CST_BEFORE_ALL, category, func);
 }
 
 void cst_register_before_each(const char *category, void (*func)(void))
 {
-	CST_BEFORE_EACH = cst_register_hook(CST_BEFORE_EACH, category, func);
+	cst_register_hook(&CST_BEFORE_EACH, category, func);
 }
 
 /*
@@ -279,6 +304,7 @@ void cst_register_before_each(const char *category, void (*func)(void))
 
 void cst_register_test(const char *category, const char *name, long timeout, void (*func)(void))
 {
+	cst_test	**last = &CST_TESTS;
 	cst_test	*test;
 
 	test = cst_malloc(sizeof(cst_test));
@@ -288,16 +314,9 @@ void cst_register_test(const char *category, const char *name, long timeout, voi
 	test->func = func;
 	test->executed = false;
 	test->next = NULL;
-	if (CST_TESTS == NULL)
-		CST_TESTS = test;
-	else {
-		for (cst_test *tmp = CST_TESTS; true; tmp = tmp->next) {
-			if (tmp->next == NULL) {
-				tmp->next = test;
-				break;
-			}
-		}
-	}
+	while (*last != NULL)
+		last = &(*last)->next;
+	*last = test;
 }
 
 /*

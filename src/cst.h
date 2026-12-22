@@ -107,116 +107,63 @@ void cst_register_test(const char *category, const char *name, long timeout, voi
 #define TEST(...) __CST_GET_MACRO(__VA_ARGS__, __CST_TEST3, __CST_TEST2)(__VA_ARGS__)
 
 /*
- - Hooks - Before all
+ - Hooks
  */
 
 void cst_register_before_all(const char *category, void (*func)(void));
-
-#define __CST_BEFORE_ALL_IMPL(category, id) \
-	static void __CST_STRCAT(__cst_fn_, id)(void); \
-	static void __attribute__((constructor)) \
-	__CST_STRCAT(__cst_ctor_, id)(void) { \
-		cst_register_before_all((category), __CST_STRCAT(__cst_fn_, id)); \
-	} \
-	static void __CST_STRCAT(__cst_fn_, id)(void)
-
-#define CST_BEFORE_ALL(category) __CST_BEFORE_ALL_IMPL((category), __COUNTER__)
-
-/*
- - Hooks - Before each
- */
-
 void cst_register_before_each(const char *category, void (*func)(void));
-
-#define __CST_BEFORE_EACH_IMPL(category, id) \
-	static void __CST_STRCAT(__cst_fn_, id)(void); \
-	static void __attribute__((constructor)) \
-	__CST_STRCAT(__cst_ctor_, id)(void) { \
-		cst_register_before_each((category), __CST_STRCAT(__cst_fn_, id)); \
-	} \
-	static void __CST_STRCAT(__cst_fn_, id)(void)
-
-#define CST_BEFORE_EACH(category) __CST_BEFORE_EACH_IMPL((category), __COUNTER__)
-
-/*
- - Hooks - After all
- */
-
 void cst_register_after_all(const char *category, void (*func)(void));
-
-#define __CST_AFTER_ALL_IMPL(category, id) \
-	static void __CST_STRCAT(__cst_fn_, id)(void); \
-	static void __attribute__((constructor)) \
-	__CST_STRCAT(__cst_ctor_, id)(void) { \
-		cst_register_after_all((category), __CST_STRCAT(__cst_fn_, id)); \
-	} \
-	static void __CST_STRCAT(__cst_fn_, id)(void)
-
-#define CST_AFTER_ALL(category) __CST_AFTER_ALL_IMPL((category), __COUNTER__)
-
-/*
- - Hooks - After each
- */
-
 void cst_register_after_each(const char *category, void (*func)(void));
 
-#define __CST_AFTER_EACH_IMPL(category, id) \
+#define __CST_HOOK_IMPL(REGISTER, category, id) \
 	static void __CST_STRCAT(__cst_fn_, id)(void); \
 	static void __attribute__((constructor)) \
 	__CST_STRCAT(__cst_ctor_, id)(void) { \
-		cst_register_after_each((category), __CST_STRCAT(__cst_fn_, id)); \
+		REGISTER((category), __CST_STRCAT(__cst_fn_, id)); \
 	} \
 	static void __CST_STRCAT(__cst_fn_, id)(void)
 
-#define CST_AFTER_EACH(category) __CST_AFTER_EACH_IMPL((category), __COUNTER__)
+#define CST_BEFORE_ALL(category) __CST_HOOK_IMPL(cst_register_before_all, category, __COUNTER__)
+#define CST_BEFORE_EACH(category) __CST_HOOK_IMPL(cst_register_before_each, category, __COUNTER__)
+#define CST_AFTER_ALL(category) __CST_HOOK_IMPL(cst_register_after_all, category, __COUNTER__)
+#define CST_AFTER_EACH(category) __CST_HOOK_IMPL(cst_register_after_each, category, __COUNTER__)
 
 /*
  - Shared assertion logic
  */
 
-#define CST_ASSERT(expr, func, errmsg) do {\
+void cst_assert_pass(void) __attribute__((noreturn));
+void cst_assert_fail(void) __attribute__((noreturn));
+void cst_print_fail_begin(void);
+void cst_print_fail_end(const char *func);
+
+// cleanup runs once the result is decided and any failure has been printed
+#define __CST_ASSERT_IMPL(cleanup, expr, func, errmsg) do {\
 	if ((expr)) {\
-		CST_FAIL_TIP = NULL;\
-		cst_check_leaks_before_exit();\
-		fprintf(stderr, CST_GREEN"✅ %s\n"CST_RES, CST_TEST_NAME);\
-		exit(EXIT_SUCCESS);\
+		cleanup;\
+		cst_assert_pass();\
 	}\
-	fprintf(stderr, CST_BRED"❌ %s"CST_RED, CST_TEST_NAME);\
-	if (CST_SHOW_FAIL_DETAILS) {\
-		fprintf(stderr, CST_GRAY": "CST_RED);\
+	cst_print_fail_begin();\
+	if (CST_SHOW_FAIL_DETAILS)\
 		errmsg;\
-		fprintf(stderr, " from %s", #func);\
-	}\
-	if (CST_FAIL_TIP != NULL)\
-		fprintf(stderr, CST_GRAY" - "CST_RED"%s", CST_FAIL_TIP);\
-	fprintf(stderr, "\n"CST_RES);\
-	CST_FAIL_TIP = NULL;\
-	cst_check_leaks_before_exit();\
-	exit(EXIT_FAILURE);\
+	cst_print_fail_end(#func);\
+	cleanup;\
+	cst_assert_fail();\
 } while (0)
 
-#define CST_ASSERT_FREE(ptr, expr, func, errmsg) do {\
-	if ((expr)) {\
-		CST_FAIL_TIP = NULL;\
-		free((ptr));\
-		cst_check_leaks_before_exit();\
-		fprintf(stderr, CST_GREEN"✅ %s\n"CST_RES, CST_TEST_NAME);\
-		exit(EXIT_SUCCESS);\
-	}\
-	fprintf(stderr, CST_BRED"❌ %s"CST_RED, CST_TEST_NAME);\
-	if (CST_SHOW_FAIL_DETAILS) {\
-		fprintf(stderr, CST_GRAY": "CST_RED);\
-		errmsg;\
-		fprintf(stderr, " from %s", #func);\
-	}\
-	if (CST_FAIL_TIP != NULL)\
-		fprintf(stderr, CST_GRAY" - "CST_RED"%s", CST_FAIL_TIP);\
-	fprintf(stderr, "\n"CST_RES);\
-	CST_FAIL_TIP = NULL;\
-	free((ptr));\
-	cst_check_leaks_before_exit();\
-	exit(EXIT_FAILURE);\
+#define CST_ASSERT(expr, func, errmsg) __CST_ASSERT_IMPL((void) 0, expr, func, errmsg)
+
+#define CST_ASSERT_FREE(ptr, expr, func, errmsg) __CST_ASSERT_IMPL(free((ptr)), expr, func, errmsg)
+
+#define __CST_ASSERT_CMP(type, fmt, expr, op, neg, expected) do {\
+	type cst_actual = (expr);\
+	type cst_expected = (expected);\
+	CST_ASSERT(cst_actual op cst_expected, expr, \
+		fprintf(stderr, "Got " fmt " when expecting " neg fmt, cst_actual, cst_expected));\
 } while (0)
+
+#define __CST_ASSERT_EQ(type, fmt, expr, expected) __CST_ASSERT_CMP(type, fmt, expr, ==, "", expected)
+#define __CST_ASSERT_NE(type, fmt, expr, expected) __CST_ASSERT_CMP(type, fmt, expr, !=, "NOT ", expected)
 
 /*
  - Utils - Strings
@@ -253,144 +200,33 @@ bool cst_str_equals(const char *s1, const char *s2);
 #define ASSERT_FALSE(expr) CST_ASSERT(!expr, expr, fprintf(stderr, "Got TRUE when expecting FALSE"));
 
 /*
- - Assertions - Char
+ - Assertions - Integers
  */
 
-#define ASSERT_CHAR_EQUALS(expr, expected) do {\
-	char cst_actual = (expr);\
-	char cst_expected = (expected);\
-	CST_ASSERT(cst_actual == cst_expected, expr, fprintf(stderr, "Got '%c' when expecting '%c'", cst_actual, cst_expected));\
-} while (0)
+#define ASSERT_CHAR_EQUALS(expr, expected) __CST_ASSERT_EQ(char, "'%c'", expr, expected)
+#define ASSERT_CHAR_NOT_EQUALS(expr, expected) __CST_ASSERT_NE(char, "'%c'", expr, expected)
+#define ASSERT_UCHAR_EQUALS(expr, expected) __CST_ASSERT_EQ(unsigned char, "'%u'", expr, expected)
+#define ASSERT_UCHAR_NOT_EQUALS(expr, expected) __CST_ASSERT_NE(unsigned char, "'%u'", expr, expected)
 
-#define ASSERT_CHAR_NOT_EQUALS(expr, expected) do {\
-	char cst_actual = (expr);\
-	char cst_expected = (expected);\
-	CST_ASSERT(cst_actual != cst_expected, expr, fprintf(stderr, "Got '%c' when expecting NOT '%c'", cst_actual, cst_expected));\
-} while (0)
+#define ASSERT_INT_EQUALS(expr, expected) __CST_ASSERT_EQ(int, "%i", expr, expected)
+#define ASSERT_INT_NOT_EQUALS(expr, expected) __CST_ASSERT_NE(int, "%i", expr, expected)
+#define ASSERT_UINT_EQUALS(expr, expected) __CST_ASSERT_EQ(unsigned int, "%u", expr, expected)
+#define ASSERT_UINT_NOT_EQUALS(expr, expected) __CST_ASSERT_NE(unsigned int, "%u", expr, expected)
 
-#define ASSERT_UCHAR_EQUALS(expr, expected) do {\
-	unsigned char cst_actual = (expr);\
-	unsigned char cst_expected = (expected);\
-	CST_ASSERT(cst_actual == cst_expected, expr, fprintf(stderr, "Got '%u' when expecting '%u'", cst_actual, cst_expected));\
-} while (0)
+#define ASSERT_LONG_EQUALS(expr, expected) __CST_ASSERT_EQ(long, "%ld", expr, expected)
+#define ASSERT_LONG_NOT_EQUALS(expr, expected) __CST_ASSERT_NE(long, "%ld", expr, expected)
+#define ASSERT_ULONG_EQUALS(expr, expected) __CST_ASSERT_EQ(unsigned long, "%lu", expr, expected)
+#define ASSERT_ULONG_NOT_EQUALS(expr, expected) __CST_ASSERT_NE(unsigned long, "%lu", expr, expected)
 
-#define ASSERT_UCHAR_NOT_EQUALS(expr, expected) do {\
-	unsigned char cst_actual = (expr);\
-	unsigned char cst_expected = (expected);\
-	CST_ASSERT(cst_actual != cst_expected, expr, fprintf(stderr, "Got '%u' when expecting NOT '%u'", cst_actual, cst_expected));\
-} while (0)
+#define ASSERT_LLONG_EQUALS(expr, expected) __CST_ASSERT_EQ(long long, "%lld", expr, expected)
+#define ASSERT_LLONG_NOT_EQUALS(expr, expected) __CST_ASSERT_NE(long long, "%lld", expr, expected)
+#define ASSERT_ULLONG_EQUALS(expr, expected) __CST_ASSERT_EQ(unsigned long long, "%llu", expr, expected)
+#define ASSERT_ULLONG_NOT_EQUALS(expr, expected) __CST_ASSERT_NE(unsigned long long, "%llu", expr, expected)
 
-/*
- - Assertions - Int
- */
-
-#define ASSERT_INT_EQUALS(expr, expected) do {\
-	int cst_actual = (expr);\
-	int cst_expected = (expected);\
-	CST_ASSERT(cst_actual == cst_expected, expr, fprintf(stderr, "Got %i when expecting %i", cst_actual, cst_expected));\
-} while (0)
-
-#define ASSERT_INT_NOT_EQUALS(expr, expected) do {\
-	int cst_actual = (expr);\
-	int cst_expected = (expected);\
-	CST_ASSERT(cst_actual != cst_expected, expr, fprintf(stderr, "Got %i when expecting NOT %i", cst_actual, cst_expected));\
-} while (0)
-
-#define ASSERT_UINT_EQUALS(expr, expected) do {\
-	unsigned int cst_actual = (expr);\
-	unsigned int cst_expected = (expected);\
-	CST_ASSERT(cst_actual == cst_expected, expr, fprintf(stderr, "Got %u when expecting %u", cst_actual, cst_expected));\
-} while (0)
-
-#define ASSERT_UINT_NOT_EQUALS(expr, expected) do {\
-	unsigned int cst_actual = (expr);\
-	unsigned int cst_expected = (expected);\
-	CST_ASSERT(cst_actual != cst_expected, expr, fprintf(stderr, "Got %u when expecting NOT %u", cst_actual, cst_expected));\
-} while (0)
-
-/*
- - Assertions - Long
- */
-
-#define ASSERT_LONG_EQUALS(expr, expected) do {\
-	long cst_actual = (expr);\
-	long cst_expected = (expected);\
-	CST_ASSERT(cst_actual == cst_expected, expr, fprintf(stderr, "Got %ld when expecting %ld", cst_actual, cst_expected));\
-} while (0)
-
-#define ASSERT_LONG_NOT_EQUALS(expr, expected) do {\
-	long cst_actual = (expr);\
-	long cst_expected = (expected);\
-	CST_ASSERT(cst_actual != cst_expected, expr, fprintf(stderr, "Got %ld when expecting NOT %ld", cst_actual, cst_expected));\
-} while (0)
-
-#define ASSERT_ULONG_EQUALS(expr, expected) do {\
-	unsigned long cst_actual = (expr);\
-	unsigned long cst_expected = (expected);\
-	CST_ASSERT(cst_actual == cst_expected, expr, fprintf(stderr, "Got %lu when expecting %lu", cst_actual, cst_expected));\
-} while (0)
-
-#define ASSERT_ULONG_NOT_EQUALS(expr, expected) do {\
-	unsigned long cst_actual = (expr);\
-	unsigned long cst_expected = (expected);\
-	CST_ASSERT(cst_actual != cst_expected, expr, fprintf(stderr, "Got %lu when expecting NOT %lu", cst_actual, cst_expected));\
-} while (0)
-
-/*
- - Assertions - Long long
- */
-
-#define ASSERT_LLONG_EQUALS(expr, expected) do {\
-	long long cst_actual = (expr);\
-	long long cst_expected = (expected);\
-	CST_ASSERT(cst_actual == cst_expected, expr, fprintf(stderr, "Got %lld when expecting %lld", cst_actual, cst_expected));\
-} while (0)
-
-#define ASSERT_LLONG_NOT_EQUALS(expr, expected) do {\
-	long long cst_actual = (expr);\
-	long long cst_expected = (expected);\
-	CST_ASSERT(cst_actual != cst_expected, expr, fprintf(stderr, "Got %lld when expecting NOT %lld", cst_actual, cst_expected));\
-} while (0)
-
-#define ASSERT_ULLONG_EQUALS(expr, expected) do {\
-	unsigned long long cst_actual = (expr);\
-	unsigned long long cst_expected = (expected);\
-	CST_ASSERT(cst_actual == cst_expected, expr, fprintf(stderr, "Got %llu when expecting %llu", cst_actual, cst_expected));\
-} while (0)
-
-#define ASSERT_ULLONG_NOT_EQUALS(expr, expected) do {\
-	unsigned long long cst_actual = (expr);\
-	unsigned long long cst_expected = (expected);\
-	CST_ASSERT(cst_actual != cst_expected, expr, fprintf(stderr, "Got %llu when expecting NOT %llu", cst_actual, cst_expected));\
-} while (0)
-
-/*
- - Assertions - Short
- */
-
-#define ASSERT_SHORT_EQUALS(expr, expected) do {\
-	short cst_actual = (expr);\
-	short cst_expected = (expected);\
-	CST_ASSERT(cst_actual == cst_expected, expr, fprintf(stderr, "Got %hd when expecting %hd", cst_actual, cst_expected));\
-} while (0)
-
-#define ASSERT_SHORT_NOT_EQUALS(expr, expected) do {\
-	short cst_actual = (expr);\
-	short cst_expected = (expected);\
-	CST_ASSERT(cst_actual != cst_expected, expr, fprintf(stderr, "Got %hd when expecting NOT %hd", cst_actual, cst_expected));\
-} while (0)
-
-#define ASSERT_USHORT_EQUALS(expr, expected) do {\
-	unsigned short cst_actual = (expr);\
-	unsigned short cst_expected = (expected);\
-	CST_ASSERT(cst_actual == cst_expected, expr, fprintf(stderr, "Got %hu when expecting %hu", cst_actual, cst_expected));\
-} while (0)
-
-#define ASSERT_USHORT_NOT_EQUALS(expr, expected) do {\
-	unsigned short cst_actual = (expr);\
-	unsigned short cst_expected = (expected);\
-	CST_ASSERT(cst_actual != cst_expected, expr, fprintf(stderr, "Got %hu when expecting NOT %hu", cst_actual, cst_expected));\
-} while (0)
+#define ASSERT_SHORT_EQUALS(expr, expected) __CST_ASSERT_EQ(short, "%hd", expr, expected)
+#define ASSERT_SHORT_NOT_EQUALS(expr, expected) __CST_ASSERT_NE(short, "%hd", expr, expected)
+#define ASSERT_USHORT_EQUALS(expr, expected) __CST_ASSERT_EQ(unsigned short, "%hu", expr, expected)
+#define ASSERT_USHORT_NOT_EQUALS(expr, expected) __CST_ASSERT_NE(unsigned short, "%hu", expr, expected)
 
 /*
  - Assertions - Float
