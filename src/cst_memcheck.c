@@ -33,7 +33,7 @@ typedef struct cst_alloc_list {
 } cst_alloc_list;
 
 // Untouched buckets are never paged in, so a big table costs nothing up front
-#define CST_BUCKETS 65536
+#define CST_BUCKETS 65536 // 16 bits, see bucket_of
 
 // Memory that freed blocks can hold before the oldest ones are really freed
 #define CST_MAX_HELD (64 * 1024 * 1024)
@@ -47,7 +47,8 @@ static cst_alloc *g_buckets[CST_BUCKETS];
 static bool g_memcheck_enabled = true;
 
 static cst_alloc **bucket_of(const void *ptr) {
-	return &g_buckets[((uintptr_t) ptr >> 4) % CST_BUCKETS];
+	// Multiplied to spread them, as blocks are often a power of 2 apart
+	return &g_buckets[((uint64_t) (uintptr_t) ptr * 0x9E3779B97F4A7C15) >> 48];
 }
 
 /*
