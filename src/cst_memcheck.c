@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdbool.h>
+#include <stdint.h>
 
 /*
  - Allocation tracking structure
@@ -14,11 +15,21 @@ typedef struct cst_alloc {
 	size_t size;
 	const char *file;
 	int line;
+	struct cst_alloc *prev;  // Allocation order, what the leak report walks
 	struct cst_alloc *next;
+	struct cst_alloc *chain; // Same bucket
 } cst_alloc;
 
+// Untouched buckets are never paged in, so a big table costs nothing up front
+#define CST_BUCKETS 65536
+
 static cst_alloc *g_allocs = NULL;
+static cst_alloc *g_buckets[CST_BUCKETS];
 static bool g_memcheck_enabled = true;
+
+static cst_alloc **bucket_of(const void *ptr) {
+	return &g_buckets[((uintptr_t) ptr >> 4) % CST_BUCKETS];
+}
 
 /*
  - Helper: Add allocation to tracking list
@@ -39,8 +50,15 @@ static void track_alloc(void *ptr, size_t size, const char *file, int line)
 	node->size = size;
 	node->file = file;
 	node->line = line;
+	node->prev = NULL;
 	node->next = g_allocs;
+	if (g_allocs)
+		g_allocs->prev = node;
 	g_allocs = node;
+
+	cst_alloc **bucket = bucket_of(ptr);
+	node->chain = *bucket;
+	*bucket = node;
 }
 
 /*
@@ -55,15 +73,19 @@ static bool untrack_alloc(void *ptr, const char *file, int line)
 	if (!g_memcheck_enabled)
 		return true;
 	
-	cst_alloc **curr = &g_allocs;
-	while (*curr) {
-		if ((*curr)->ptr == ptr) {
-			cst_alloc *tmp = *curr;
-			*curr = (*curr)->next;
-			free(tmp);
-			return true;
-		}
-		curr = &(*curr)->next;
+	for (cst_alloc **curr = bucket_of(ptr); *curr; curr = &(*curr)->chain) {
+		cst_alloc *node = *curr;
+		if (node->ptr != ptr)
+			continue;
+		*curr = node->chain;
+		if (node->prev)
+			node->prev->next = node->next;
+		else
+			g_allocs = node->next;
+		if (node->next)
+			node->next->prev = node->prev;
+		free(node);
+		return true;
 	}
 	
 	// Not found = double free or freeing untracked memory
@@ -149,6 +171,7 @@ void cst_reset_memcheck(void)
 	while (g_allocs) {
 		cst_alloc *tmp = g_allocs;
 		g_allocs = g_allocs->next;
+		*bucket_of(tmp->ptr) = NULL;
 		free(tmp);
 	}
 }
@@ -165,11 +188,7 @@ void cst_check_leaks_before_exit(void) {
 		cst_print_leaks();
 		
 		// Clean list to avoid double reports
-		while (g_allocs) {
-			cst_alloc *tmp = g_allocs;
-			g_allocs = g_allocs->next;
-			free(tmp);
-		}
+		cst_reset_memcheck();
 		
 		exit(EXIT_FAILURE);  // Force test failure
 	}
