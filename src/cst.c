@@ -131,13 +131,7 @@ static void	*cst_malloc(size_t size)
 
 void cst_assert_pass(void)
 {
-	// In a hook this would end the runner itself with a success exit code
-	if (!CST_ON_TEST)
-		cst_exit("Assertions can't be used inside hooks", 1);
 	CST_FAIL_TIP = NULL;
-	cst_check_leaks_before_exit();
-	fprintf(stderr, CST_GREEN"✅ %s\n"CST_RES, CST_TEST_NAME);
-	exit(EXIT_SUCCESS);
 }
 
 void cst_assert_fail(void)
@@ -192,9 +186,9 @@ static bool cst_run_test(cst_test *test)
 		CST_TEST_NAME = (char *) test->name;
 		cst_free();
 		func();
-		fprintf(stderr, CST_GREEN"✅ %s\n"CST_RES, CST_TEST_NAME);
 		cst_check_leaks_before_exit();
-		_exit(EXIT_SUCCESS);
+		fprintf(stderr, CST_GREEN"✅ %s\n"CST_RES, CST_TEST_NAME);
+		exit(EXIT_SUCCESS);
 	} else {
 		int ec = 0;
 		test->executed = true;

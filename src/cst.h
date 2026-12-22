@@ -132,7 +132,7 @@ void cst_register_after_each(const char *category, void (*func)(void));
  - Shared assertion logic
  */
 
-void cst_assert_pass(void) __attribute__((noreturn));
+void cst_assert_pass(void);
 void cst_assert_fail(void) __attribute__((noreturn));
 void cst_print_fail_begin(void);
 void cst_print_fail_end(const char *func);
@@ -142,13 +142,14 @@ void cst_print_fail_end(const char *func);
 	if ((expr)) {\
 		cleanup;\
 		cst_assert_pass();\
+	} else {\
+		cst_print_fail_begin();\
+		if (CST_SHOW_FAIL_DETAILS)\
+			errmsg;\
+		cst_print_fail_end(#func);\
+		cleanup;\
+		cst_assert_fail();\
 	}\
-	cst_print_fail_begin();\
-	if (CST_SHOW_FAIL_DETAILS)\
-		errmsg;\
-	cst_print_fail_end(#func);\
-	cleanup;\
-	cst_assert_fail();\
 } while (0)
 
 #define CST_ASSERT(expr, func, errmsg) __CST_ASSERT_IMPL((void) 0, expr, func, errmsg)
