@@ -18,6 +18,12 @@
 void	cst_init_sighandler(void);
 
 /*
+ - cst_memcheck.c
+ */
+
+void	cst_release_freed(void);
+
+/*
  - Internal data
  */
 
@@ -201,6 +207,7 @@ static bool cst_run_test(cst_test *test)
 		cst_free();
 		func();
 		cst_check_leaks_before_exit();
+		cst_release_freed();
 		fprintf(stderr, CST_GREEN"✅ %s\n"CST_RES, CST_TEST_NAME);
 		if (getpid() == test_pid) // A fork made by the test can also get here
 			*CST_TEST_FINISHED = true;

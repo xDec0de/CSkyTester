@@ -15,15 +15,28 @@ typedef struct cst_alloc {
 	size_t size;
 	const char *file;
 	int line;
-	struct cst_alloc *prev;  // Allocation order, what the leak report walks
+	bool freed;
+	struct cst_alloc *prev;  // Newest first, what the leak report walks
 	struct cst_alloc *next;
 	struct cst_alloc *chain; // Same bucket
 } cst_alloc;
 
+typedef struct cst_alloc_list {
+	cst_alloc *newest;
+	cst_alloc *oldest;
+} cst_alloc_list;
+
 // Untouched buckets are never paged in, so a big table costs nothing up front
 #define CST_BUCKETS 65536
 
-static cst_alloc *g_allocs = NULL;
+// Memory that freed blocks can hold before the oldest ones are really freed
+#define CST_MAX_HELD (64 * 1024 * 1024)
+
+#define CST_FREED_BYTE 0xDD
+
+static cst_alloc_list g_allocs;
+static cst_alloc_list g_freed;
+static size_t g_held = 0;
 static cst_alloc *g_buckets[CST_BUCKETS];
 static bool g_memcheck_enabled = true;
 
@@ -32,7 +45,34 @@ static cst_alloc **bucket_of(const void *ptr) {
 }
 
 /*
- - Helper: Add allocation to tracking list
+ - Helpers: Lists
+ */
+
+static void list_add(cst_alloc_list *list, cst_alloc *node)
+{
+	node->prev = NULL;
+	node->next = list->newest;
+	if (node->next)
+		node->next->prev = node;
+	else
+		list->oldest = node;
+	list->newest = node;
+}
+
+static void list_remove(cst_alloc_list *list, cst_alloc *node)
+{
+	if (node->prev)
+		node->prev->next = node->next;
+	else
+		list->newest = node->next;
+	if (node->next)
+		node->next->prev = node->prev;
+	else
+		list->oldest = node->prev;
+}
+
+/*
+ - Helpers: Tracking
  */
 
 static void track_alloc(void *ptr, size_t size, const char *file, int line)
@@ -50,49 +90,82 @@ static void track_alloc(void *ptr, size_t size, const char *file, int line)
 	node->size = size;
 	node->file = file;
 	node->line = line;
-	node->prev = NULL;
-	node->next = g_allocs;
-	if (g_allocs)
-		g_allocs->prev = node;
-	g_allocs = node;
+	node->freed = false;
+	list_add(&g_allocs, node);
 
 	cst_alloc **bucket = bucket_of(ptr);
 	node->chain = *bucket;
 	*bucket = node;
 }
 
+static void forget_alloc(cst_alloc *node)
+{
+	cst_alloc **curr = bucket_of(node->ptr);
+
+	while (*curr != node)
+		curr = &(*curr)->chain;
+	*curr = node->chain;
+	list_remove(node->freed ? &g_freed : &g_allocs, node);
+	free(node);
+}
+
+// NULL if CST didn't allocate it (strdup, getline, libraries...)
+static cst_alloc *find_alloc(const void *ptr, const char *file, int line)
+{
+	cst_alloc *node = *bucket_of(ptr);
+
+	while (node && node->ptr != ptr)
+		node = node->chain;
+	if (node && node->freed) {
+		fprintf(stderr, CST_BRED"💥 %s "CST_GRAY"-"CST_RED" Double free at %s:%d"CST_RES"\n",
+				CST_TEST_NAME, file, line);
+		exit(EXIT_FAILURE);
+	}
+	return node;
+}
+
 /*
- - Helper: Remove allocation from tracking list
+ - Helpers: Freed blocks. They are held for a while instead of being freed, as
+ - an address that strdup & co. could reuse says nothing about a double free
  */
 
-static bool untrack_alloc(void *ptr, const char *file, int line)
+// Valgrind and ASan already do this, holding blocks would only blind them
+static size_t max_held(void)
 {
-	if (!ptr)
-		return true;
-	
-	if (!g_memcheck_enabled)
-		return true;
-	
-	for (cst_alloc **curr = bucket_of(ptr); *curr; curr = &(*curr)->chain) {
-		cst_alloc *node = *curr;
-		if (node->ptr != ptr)
-			continue;
-		*curr = node->chain;
-		if (node->prev)
-			node->prev->next = node->next;
-		else
-			g_allocs = node->next;
-		if (node->next)
-			node->next->prev = node->prev;
-		free(node);
-		return true;
+	extern void __asan_init(void) __attribute__((weak));
+	const char *preload = getenv("LD_PRELOAD");
+
+	if (__asan_init || (preload && strstr(preload, "vgpreload")))
+		return 0;
+	return CST_MAX_HELD;
+}
+
+static void release_freed(size_t max)
+{
+	while (g_freed.oldest && g_held > max) {
+		cst_alloc *node = g_freed.oldest;
+		void *ptr = node->ptr;
+
+		g_held -= node->size + sizeof(cst_alloc);
+		forget_alloc(node);
+		free(ptr);
 	}
-	
-	// Not found = double free or freeing untracked memory
-	fprintf(stderr, CST_BRED"💥 %s "CST_GRAY"-"CST_RED" Double free or invalid free at %s:%d"CST_RES"\n",
-			CST_TEST_NAME, file, line);
-	exit(EXIT_FAILURE);
-	return false;
+}
+
+static void hold_freed(cst_alloc *node)
+{
+	memset(node->ptr, CST_FREED_BYTE, node->size);
+	list_remove(&g_allocs, node);
+	node->freed = true;
+	list_add(&g_freed, node);
+	g_held += node->size + sizeof(cst_alloc);
+	release_freed(max_held());
+}
+
+// Lets libc check the blocks for corruption
+void cst_release_freed(void)
+{
+	release_freed(0);
 }
 
 /*
@@ -102,28 +175,37 @@ static bool untrack_alloc(void *ptr, const char *file, int line)
 void* cst_malloc_impl(size_t size, const char *file, int line)
 {
 	void *ptr = malloc(size);
-	if (ptr)
-		track_alloc(ptr, size, file, line);
+	track_alloc(ptr, size, file, line);
 	return ptr;
 }
 
 void* cst_calloc_impl(size_t nmemb, size_t size, const char *file, int line)
 {
 	void *ptr = calloc(nmemb, size);
-	if (ptr)
-		track_alloc(ptr, nmemb * size, file, line);
+	track_alloc(ptr, nmemb * size, file, line);
 	return ptr;
 }
 
 void* cst_realloc_impl(void *ptr, size_t size, const char *file, int line)
 {
-	if (ptr)
-		untrack_alloc(ptr, file, line);
-	
-	void *new_ptr = realloc(ptr, size);
-	if (new_ptr && size > 0)
+	cst_alloc *node = ptr ? find_alloc(ptr, file, line) : NULL;
+	void *new_ptr;
+
+	if (ptr && size == 0) {
+		cst_free_impl(ptr, file, line);
+		return NULL;
+	}
+	if (!node) {
+		new_ptr = realloc(ptr, size);
 		track_alloc(new_ptr, size, file, line);
-	
+		return new_ptr;
+	}
+	new_ptr = malloc(size);
+	if (!new_ptr)
+		return NULL; // The original block is still valid
+	memcpy(new_ptr, ptr, node->size < size ? node->size : size);
+	hold_freed(node);
+	track_alloc(new_ptr, size, file, line);
 	return new_ptr;
 }
 
@@ -131,9 +213,12 @@ void cst_free_impl(void *ptr, const char *file, int line)
 {
 	if (!ptr)
 		return;
-	
-	untrack_alloc(ptr, file, line);
-	free(ptr);
+
+	cst_alloc *node = find_alloc(ptr, file, line);
+	if (node)
+		hold_freed(node);
+	else
+		free(ptr);
 }
 
 /*
@@ -142,12 +227,12 @@ void cst_free_impl(void *ptr, const char *file, int line)
 
 bool cst_has_leaks(void)
 {
-	return g_allocs != NULL;
+	return g_allocs.newest != NULL;
 }
 
 void cst_print_leaks(void)
 {
-	if (!g_allocs)
+	if (!g_allocs.newest)
 		return;  // Silent if no leaks
 	
 	size_t total_leaked = 0;
@@ -155,7 +240,7 @@ void cst_print_leaks(void)
 	
 	fprintf(stderr, CST_BRED"💧 %s "CST_GRAY"-"CST_RED" Memory leaks detected"CST_GRAY":"CST_RES"\n", CST_TEST_NAME);
 	
-	for (cst_alloc *a = g_allocs; a; a = a->next) {
+	for (cst_alloc *a = g_allocs.newest; a; a = a->next) {
 		fprintf(stderr, CST_GRAY"  - "CST_BRED"%zu bytes "CST_RED"at %s:%d"CST_RES"\n",
 				a->size, a->file, a->line);
 		total_leaked += a->size;
@@ -168,12 +253,8 @@ void cst_print_leaks(void)
 
 void cst_reset_memcheck(void)
 {
-	while (g_allocs) {
-		cst_alloc *tmp = g_allocs;
-		g_allocs = g_allocs->next;
-		*bucket_of(tmp->ptr) = NULL;
-		free(tmp);
-	}
+	while (g_allocs.newest)
+		forget_alloc(g_allocs.newest);
 }
 
 /*
@@ -184,7 +265,7 @@ void cst_check_leaks_before_exit(void) {
 	if (!g_memcheck_enabled)
 		return;
 	
-	if (g_allocs != NULL) {
+	if (g_allocs.newest) {
 		cst_print_leaks();
 		
 		// Clean list to avoid double reports
@@ -202,7 +283,7 @@ __attribute__((destructor))
 static void cst_report_leaks(void)
 {
 	// This only runs if the process exits without calling cst_check_leaks_before_exit
-	if (!g_memcheck_enabled || !g_allocs)
+	if (!g_memcheck_enabled || !g_allocs.newest)
 		return;
 	
 	cst_print_leaks();
