@@ -7,6 +7,12 @@
 #include <stdint.h>
 
 /*
+ - From cst.c
+ */
+
+void	cst_set_failed(void);
+
+/*
  - Allocation tracking structure
  */
 
@@ -48,8 +54,7 @@ static cst_alloc **bucket_of(const void *ptr) {
  - Helpers: Lists
  */
 
-static void list_add(cst_alloc_list *list, cst_alloc *node)
-{
+static void list_add(cst_alloc_list *list, cst_alloc *node) {
 	node->prev = NULL;
 	node->next = list->newest;
 	if (node->next)
@@ -59,8 +64,7 @@ static void list_add(cst_alloc_list *list, cst_alloc *node)
 	list->newest = node;
 }
 
-static void list_remove(cst_alloc_list *list, cst_alloc *node)
-{
+static void list_remove(cst_alloc_list *list, cst_alloc *node) {
 	if (node->prev)
 		node->prev->next = node->next;
 	else
@@ -75,14 +79,14 @@ static void list_remove(cst_alloc_list *list, cst_alloc *node)
  - Helpers: Tracking
  */
 
-static void track_alloc(void *ptr, size_t size, const char *file, int line)
-{
+static void track_alloc(void *ptr, size_t size, const char *file, int line) {
 	if (!ptr || !g_memcheck_enabled)
 		return;
 	
 	cst_alloc *node = malloc(sizeof(cst_alloc));
 	if (!node) {
 		fprintf(stderr, CST_BRED"CST: Failed to allocate tracking node\n"CST_RES);
+		cst_set_failed();
 		exit(EXIT_FAILURE);
 	}
 	
@@ -98,8 +102,7 @@ static void track_alloc(void *ptr, size_t size, const char *file, int line)
 	*bucket = node;
 }
 
-static void forget_alloc(cst_alloc *node)
-{
+static void forget_alloc(cst_alloc *node) {
 	cst_alloc **curr = bucket_of(node->ptr);
 
 	while (*curr != node)
@@ -110,8 +113,7 @@ static void forget_alloc(cst_alloc *node)
 }
 
 // NULL if CST didn't allocate it (strdup, getline, libraries...)
-static cst_alloc *find_alloc(const void *ptr, const char *file, int line)
-{
+static cst_alloc *find_alloc(const void *ptr, const char *file, int line) {
 	cst_alloc *node = *bucket_of(ptr);
 
 	while (node && node->ptr != ptr)
@@ -119,6 +121,7 @@ static cst_alloc *find_alloc(const void *ptr, const char *file, int line)
 	if (node && node->freed) {
 		fprintf(stderr, CST_BRED"💥 %s "CST_GRAY"-"CST_RED" Double free at %s:%d"CST_RES"\n",
 				CST_TEST_NAME, file, line);
+		cst_set_failed();
 		exit(EXIT_FAILURE);
 	}
 	return node;
@@ -130,8 +133,7 @@ static cst_alloc *find_alloc(const void *ptr, const char *file, int line)
  */
 
 // Valgrind and ASan already do this, holding blocks would only blind them
-static size_t max_held(void)
-{
+static size_t max_held(void) {
 	extern void __asan_init(void) __attribute__((weak));
 	const char *preload = getenv("LD_PRELOAD");
 
@@ -140,8 +142,7 @@ static size_t max_held(void)
 	return CST_MAX_HELD;
 }
 
-static void release_freed(size_t max)
-{
+static void release_freed(size_t max) {
 	while (g_freed.oldest && g_held > max) {
 		cst_alloc *node = g_freed.oldest;
 		void *ptr = node->ptr;
@@ -152,8 +153,7 @@ static void release_freed(size_t max)
 	}
 }
 
-static void hold_freed(cst_alloc *node)
-{
+static void hold_freed(cst_alloc *node) {
 	memset(node->ptr, CST_FREED_BYTE, node->size);
 	list_remove(&g_allocs, node);
 	node->freed = true;
@@ -163,8 +163,7 @@ static void hold_freed(cst_alloc *node)
 }
 
 // Lets libc check the blocks for corruption
-void cst_release_freed(void)
-{
+void cst_release_freed(void) {
 	release_freed(0);
 }
 
@@ -172,22 +171,19 @@ void cst_release_freed(void)
  - Public API: Tracked allocations
  */
 
-void* cst_malloc_impl(size_t size, const char *file, int line)
-{
+void* cst_malloc_impl(size_t size, const char *file, int line) {
 	void *ptr = malloc(size);
 	track_alloc(ptr, size, file, line);
 	return ptr;
 }
 
-void* cst_calloc_impl(size_t nmemb, size_t size, const char *file, int line)
-{
+void* cst_calloc_impl(size_t nmemb, size_t size, const char *file, int line) {
 	void *ptr = calloc(nmemb, size);
 	track_alloc(ptr, nmemb * size, file, line);
 	return ptr;
 }
 
-void* cst_realloc_impl(void *ptr, size_t size, const char *file, int line)
-{
+void* cst_realloc_impl(void *ptr, size_t size, const char *file, int line) {
 	cst_alloc *node = ptr ? find_alloc(ptr, file, line) : NULL;
 	void *new_ptr;
 
@@ -209,8 +205,7 @@ void* cst_realloc_impl(void *ptr, size_t size, const char *file, int line)
 	return new_ptr;
 }
 
-void cst_free_impl(void *ptr, const char *file, int line)
-{
+void cst_free_impl(void *ptr, const char *file, int line) {
 	if (!ptr)
 		return;
 
@@ -225,13 +220,11 @@ void cst_free_impl(void *ptr, const char *file, int line)
  - Public API: Manual leak checking
  */
 
-bool cst_has_leaks(void)
-{
+bool cst_has_leaks(void) {
 	return g_allocs.newest != NULL;
 }
 
-void cst_print_leaks(void)
-{
+void cst_print_leaks(void) {
 	if (!g_allocs.newest)
 		return;  // Silent if no leaks
 	
@@ -251,8 +244,7 @@ void cst_print_leaks(void)
 			total_leaked, leak_count);
 }
 
-void cst_reset_memcheck(void)
-{
+void cst_reset_memcheck(void) {
 	while (g_allocs.newest)
 		forget_alloc(g_allocs.newest);
 }
@@ -271,6 +263,7 @@ void cst_check_leaks_before_exit(void) {
 		// Clean list to avoid double reports
 		cst_reset_memcheck();
 		
+		cst_set_failed();
 		exit(EXIT_FAILURE);  // Force test failure
 	}
 }
@@ -280,8 +273,7 @@ void cst_check_leaks_before_exit(void) {
  */
 
 __attribute__((destructor))
-static void cst_report_leaks(void)
-{
+static void cst_report_leaks(void) {
 	// This only runs if the process exits without calling cst_check_leaks_before_exit
 	if (!g_memcheck_enabled || !g_allocs.newest)
 		return;

@@ -27,8 +27,7 @@ void	cst_release_freed(void);
  - Internal data
  */
 
-typedef struct cst_test
-{
+typedef struct cst_test {
 	const char		*category;
 	const char		*name;
 	void			(*func)(void);
@@ -37,12 +36,17 @@ typedef struct cst_test
 	struct cst_test	*next;
 }	cst_test;
 
-typedef struct cst_hook
-{
+typedef struct cst_hook {
 	const char		*category;
 	void			(*func)(void);
 	struct cst_hook	*next;
 }	cst_hook;
+
+typedef enum cst_outcome {
+	CST_RUNNING,
+	CST_PASSED,
+	CST_FAILED // The reason has already been printed
+}	cst_outcome;
 
 static size_t	CST_START_DATE = ULONG_MAX;
 static cst_test	*CST_TESTS = NULL;
@@ -52,9 +56,9 @@ static cst_hook	*CST_BEFORE_ALL = NULL;
 static cst_hook	*CST_BEFORE_EACH = NULL;
 static bool		CST_MEMCHECK = true;
 static bool		CST_SIGHANDLER = true;
-static bool		CST_ON_TEST = false;
+static pid_t	CST_TEST_PID = 0; // Only set on the test's process
 static long		CST_TIMEOUT_MS = 0;
-static bool		*CST_TEST_FINISHED = NULL; // Shared with the test's process
+static cst_outcome	*CST_OUTCOME = NULL; // Shared with the test's process
 
 /*
  - Exposed variables
@@ -65,17 +69,25 @@ char	*CST_FAIL_TIP			= NULL;
 bool	CST_SHOW_FAIL_DETAILS	= true;
 bool	CST_DO_BACKTRACE		= true;
 
-bool	cst_is_on_test(void)
-{
-	return CST_ON_TEST;
+bool	cst_is_on_test(void) {
+	return CST_TEST_PID != 0;
+}
+
+// Forks made by the tested code don't get to decide
+static void cst_set_outcome(cst_outcome outcome) {
+	if (getpid() == CST_TEST_PID)
+		*CST_OUTCOME = outcome;
+}
+
+void	cst_set_failed(void) {
+	cst_set_outcome(CST_FAILED);
 }
 
 /*
  - Program exit util
  */
 
-static void cst_free_hooks(cst_hook **lst)
-{
+static void cst_free_hooks(cst_hook **lst) {
 	for (cst_hook *hook = *lst, *tmp; hook != NULL; hook = tmp) {
 		tmp = hook->next;
 		free(hook);
@@ -83,8 +95,7 @@ static void cst_free_hooks(cst_hook **lst)
 	*lst = NULL;
 }
 
-static void cst_free(void)
-{
+static void cst_free(void) {
 	for (cst_test *test = CST_TESTS, *tmp; test != NULL; test = tmp) {
 		tmp = test->next;
 		free(test);
@@ -96,8 +107,7 @@ static void cst_free(void)
 	cst_free_hooks(&CST_BEFORE_EACH);
 }
 
-static void	cst_exit(char *errmsg, int ec)
-{
+static void	cst_exit(char *errmsg, int ec) {
 	cst_free();
 	if (errmsg != NULL)
 		printf(CST_RED"CST Error"CST_GRAY": "CST_BRED"%s"CST_RES"\n", errmsg);
@@ -109,8 +119,7 @@ static void	cst_exit(char *errmsg, int ec)
  - Time getter
  */
 
-static size_t cst_now_ms(void)
-{
+static size_t cst_now_ms(void) {
 	struct timespec ts;
 
 	if (clock_gettime(CLOCK_MONOTONIC, &ts) == -1)
@@ -122,8 +131,7 @@ static size_t cst_now_ms(void)
  - Malloc util
  */
 
-static void	*cst_malloc(size_t size)
-{
+static void	*cst_malloc(size_t size) {
 	void	*ptr;
 
 	ptr = malloc(size);
@@ -137,26 +145,23 @@ static void	*cst_malloc(size_t size)
  - Assertion outcome
  */
 
-void cst_assert_pass(void)
-{
+void cst_assert_pass(void) {
 	CST_FAIL_TIP = NULL;
 }
 
-void cst_assert_fail(void)
-{
+void cst_assert_fail(void) {
+	cst_set_failed();
 	cst_check_leaks_before_exit();
 	exit(EXIT_FAILURE);
 }
 
-void cst_print_fail_begin(void)
-{
+void cst_print_fail_begin(void) {
 	fprintf(stderr, CST_BRED"❌ %s"CST_RED, CST_TEST_NAME);
 	if (CST_SHOW_FAIL_DETAILS)
 		fprintf(stderr, CST_GRAY": "CST_RED);
 }
 
-void cst_print_fail_end(const char *func)
-{
+void cst_print_fail_end(const char *func) {
 	if (CST_SHOW_FAIL_DETAILS)
 		fprintf(stderr, " from %s", func);
 	if (CST_FAIL_TIP != NULL)
@@ -169,8 +174,7 @@ void cst_print_fail_end(const char *func)
  - Test execution
  */
 
-static void cst_run_hook(cst_hook *lst, const char *category)
-{
+static void cst_run_hook(cst_hook *lst, const char *category) {
 	for (cst_hook *hook = lst; hook != NULL; hook = hook->next) {
 		if (hook->category == NULL || category == NULL) {
 			if (hook->category == category)
@@ -181,36 +185,38 @@ static void cst_run_hook(cst_hook *lst, const char *category)
 }
 
 // An exit code of 0 is not enough, the tested code may have called exit(0)
-static bool cst_test_passed(const cst_test *test, int status)
-{
-	if (status != 0)
+static bool cst_test_passed(const cst_test *test, int status) {
+	if (status == 0 && *CST_OUTCOME == CST_PASSED)
+		return true;
+	if (*CST_OUTCOME == CST_FAILED)
 		return false;
-	if (!*CST_TEST_FINISHED)
-		printf(CST_BRED"❌ %s "CST_GRAY"-"CST_RED" Exited before the test finished\n"CST_RES, test->name);
-	return *CST_TEST_FINISHED;
+	if (WIFSIGNALED(status))
+		printf(CST_BRED"💥 %s "CST_GRAY"-"CST_RED" Killed by signal %i (%s)\n"CST_RES,
+			test->name, WTERMSIG(status), strsignal(WTERMSIG(status)));
+	else
+		printf(CST_BRED"❌ %s "CST_GRAY"-"CST_RED" Exited with code %i %s the test finished\n"CST_RES,
+			test->name, WEXITSTATUS(status), *CST_OUTCOME == CST_PASSED ? "after" : "before");
+	return false;
 }
 
-static bool cst_run_test(cst_test *test)
-{
+static bool cst_run_test(cst_test *test) {
 	pid_t	pid;
 
-	*CST_TEST_FINISHED = false;
+	*CST_OUTCOME = CST_RUNNING;
 	fflush(stdout);
 	pid = fork();
 	if (pid == -1)
 		cst_exit("Failed to fork", 2);
 	if (pid == 0) {
 		void (*func)(void) = test->func;
-		pid_t test_pid = getpid();
-		CST_ON_TEST = true;
+		CST_TEST_PID = getpid();
 		CST_TEST_NAME = (char *) test->name;
 		cst_free();
 		func();
 		cst_check_leaks_before_exit();
 		cst_release_freed();
 		fprintf(stderr, CST_GREEN"✅ %s\n"CST_RES, CST_TEST_NAME);
-		if (getpid() == test_pid) // A fork made by the test can also get here
-			*CST_TEST_FINISHED = true;
+		cst_set_outcome(CST_PASSED);
 		exit(EXIT_SUCCESS);
 	} else {
 		int ec = 0;
@@ -239,8 +245,7 @@ static bool cst_run_test(cst_test *test)
 	}
 }
 
-static void cst_run_test_category(const char *name, size_t *failed)
-{
+static void cst_run_test_category(const char *name, size_t *failed) {
 	printf("\n");
 	cst_run_hook(CST_BEFORE_ALL, name);
 	if (name[0] != '\0')
@@ -258,13 +263,12 @@ static void cst_run_test_category(const char *name, size_t *failed)
 	cst_run_hook(CST_AFTER_ALL, name);
 }
 
-static size_t	cst_run_tests()
-{
+static size_t	cst_run_tests() {
 	size_t	failed = 0;
 	size_t	total = 0;
 
-	CST_TEST_FINISHED = mmap(NULL, sizeof(bool), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
-	if (CST_TEST_FINISHED == MAP_FAILED)
+	CST_OUTCOME = mmap(NULL, sizeof(cst_outcome), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	if (CST_OUTCOME == MAP_FAILED)
 		cst_exit("mmap failed", 4);
 	cst_run_hook(CST_BEFORE_ALL, NULL);
 	for (cst_test *tmp = CST_TESTS; tmp != NULL; tmp = tmp->next)
@@ -286,8 +290,7 @@ static size_t	cst_run_tests()
  - Hook registration
  */
 
-static void cst_register_hook(cst_hook **lst, const char *category, void (*func)(void))
-{
+static void cst_register_hook(cst_hook **lst, const char *category, void (*func)(void)) {
 	cst_hook	*hook = cst_malloc(sizeof(cst_hook));
 
 	hook->category = category;
@@ -298,23 +301,19 @@ static void cst_register_hook(cst_hook **lst, const char *category, void (*func)
 	*lst = hook;
 }
 
-void cst_register_after_all(const char *category, void (*func)(void))
-{
+void cst_register_after_all(const char *category, void (*func)(void)) {
 	cst_register_hook(&CST_AFTER_ALL, category, func);
 }
 
-void cst_register_after_each(const char *category, void (*func)(void))
-{
+void cst_register_after_each(const char *category, void (*func)(void)) {
 	cst_register_hook(&CST_AFTER_EACH, category, func);
 }
 
-void cst_register_before_all(const char *category, void (*func)(void))
-{
+void cst_register_before_all(const char *category, void (*func)(void)) {
 	cst_register_hook(&CST_BEFORE_ALL, category, func);
 }
 
-void cst_register_before_each(const char *category, void (*func)(void))
-{
+void cst_register_before_each(const char *category, void (*func)(void)) {
 	cst_register_hook(&CST_BEFORE_EACH, category, func);
 }
 
@@ -322,8 +321,7 @@ void cst_register_before_each(const char *category, void (*func)(void))
  - Test registration
  */
 
-void cst_register_test(const char *category, const char *name, long timeout, void (*func)(void))
-{
+void cst_register_test(const char *category, const char *name, long timeout, void (*func)(void)) {
 	cst_test	**last = &CST_TESTS;
 	cst_test	*test;
 
@@ -343,8 +341,7 @@ void cst_register_test(const char *category, const char *name, long timeout, voi
  - Program entry point
  */
 
-static void get_timeout(const char *timeout)
-{
+static void get_timeout(const char *timeout) {
 	long	ms = atol(timeout);
 
 	for (size_t i = 0; timeout[i] != '\0'; i++)
@@ -353,8 +350,7 @@ static void get_timeout(const char *timeout)
 	CST_TIMEOUT_MS = ms < 0 ? 0 : ms;
 }
 
-int main(int argc, char **argv)
-{
+int main(int argc, char **argv) {
 	CST_START_DATE = cst_now_ms();
 	if (CST_TESTS == NULL)
 		cst_exit("No tests to run", 1);

@@ -8,26 +8,31 @@
  */
 
 bool	cst_is_on_test(void);
+void	cst_set_failed(void);
 
 /*
  - Signal handler
  */
 
-static void cst_sighandler(int signum)
-{
+static void cst_sighandler(int signum) {
 	if (signum == SIGINT || signum == SIGTERM || signum == SIGQUIT || signum == SIGHUP) {
-		if (!cst_is_on_test())
-			fprintf(stderr, CST_BRED"❌ CST terminated by signal %i (%s)\n"CST_RES, signum, strsignal(signum));
+		if (cst_is_on_test()) {
+			// Die from it once this returns, so the runner can tell what happened
+			signal(signum, SIG_DFL);
+			raise(signum);
+			return;
+		}
+		fprintf(stderr, CST_BRED"❌ CST terminated by signal %i (%s)\n"CST_RES, signum, strsignal(signum));
 	} else {
 		fprintf(stderr, CST_BRED"💥 %s "CST_GRAY"-"CST_RED" Crashed with signal %i (%s)\n"CST_RES,
 			CST_TEST_NAME, signum, strsignal(signum));
+		cst_set_failed();
 		cst_bt_print_current(2);
 	}
 	_exit(EXIT_FAILURE);
 }
 
-void cst_init_sighandler(void)
-{
+void cst_init_sighandler(void) {
 	static bool handling = false;
 
 	if (handling)
