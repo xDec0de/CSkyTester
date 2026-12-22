@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <unistd.h>
 #include <limits.h>
+#include <sys/mman.h>
 #include <sys/wait.h>
 #include <ctype.h>
 
@@ -47,6 +48,7 @@ static bool		CST_MEMCHECK = true;
 static bool		CST_SIGHANDLER = true;
 static bool		CST_ON_TEST = false;
 static long		CST_TIMEOUT_MS = 0;
+static bool		*CST_TEST_FINISHED = NULL; // Shared with the test's process
 
 /*
  - Exposed variables
@@ -172,22 +174,36 @@ static void cst_run_hook(cst_hook *lst, const char *category)
 	}
 }
 
+// An exit code of 0 is not enough, the tested code may have called exit(0)
+static bool cst_test_passed(const cst_test *test, int status)
+{
+	if (status != 0)
+		return false;
+	if (!*CST_TEST_FINISHED)
+		printf(CST_BRED"❌ %s "CST_GRAY"-"CST_RED" Exited before the test finished\n"CST_RES, test->name);
+	return *CST_TEST_FINISHED;
+}
+
 static bool cst_run_test(cst_test *test)
 {
 	pid_t	pid;
 
+	*CST_TEST_FINISHED = false;
 	fflush(stdout);
 	pid = fork();
 	if (pid == -1)
 		cst_exit("Failed to fork", 2);
 	if (pid == 0) {
 		void (*func)(void) = test->func;
+		pid_t test_pid = getpid();
 		CST_ON_TEST = true;
 		CST_TEST_NAME = (char *) test->name;
 		cst_free();
 		func();
 		cst_check_leaks_before_exit();
 		fprintf(stderr, CST_GREEN"✅ %s\n"CST_RES, CST_TEST_NAME);
+		if (getpid() == test_pid) // A fork made by the test can also get here
+			*CST_TEST_FINISHED = true;
 		exit(EXIT_SUCCESS);
 	} else {
 		int ec = 0;
@@ -196,7 +212,7 @@ static bool cst_run_test(cst_test *test)
 			test->timeout = CST_TIMEOUT_MS;
 		if (test->timeout <= 0) {
 			waitpid(pid, &ec, 0);
-			return (ec == 0);
+			return cst_test_passed(test, ec);
 		}
 		size_t start = cst_now_ms();
 		while (true) {
@@ -204,7 +220,7 @@ static bool cst_run_test(cst_test *test)
 			if (res == -1)
 				cst_exit("waitpid failed", 3);
 			else if (res > 0)
-				return (ec == 0);
+				return cst_test_passed(test, ec);
 			if ((cst_now_ms() - start) >= (size_t) test->timeout) {
 				kill(pid, SIGKILL);
 				waitpid(pid, &ec, 0);
@@ -240,6 +256,9 @@ static int	cst_run_tests()
 	size_t	failed = 0;
 	size_t	total = 0;
 
+	CST_TEST_FINISHED = mmap(NULL, sizeof(bool), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	if (CST_TEST_FINISHED == MAP_FAILED)
+		cst_exit("mmap failed", 4);
 	cst_run_hook(CST_BEFORE_ALL, NULL);
 	for (cst_test *tmp = CST_TESTS; tmp != NULL; tmp = tmp->next)
 		total++;
