@@ -47,6 +47,7 @@ static cst_alloc_list g_freed;
 static size_t g_held = 0;
 static cst_alloc *g_buckets[CST_BUCKETS];
 static bool g_memcheck_enabled = true;
+static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER; // Taken by the public API only
 static int g_forks = 0; // How many forks away from the runner this process is
 
 static cst_alloc **bucket_of(const void *ptr) {
@@ -55,16 +56,26 @@ static cst_alloc **bucket_of(const void *ptr) {
 }
 
 /*
- - Helpers: Forks
+ - Helpers: Threads & forks
  */
+
+static void lock(void) {
+	pthread_mutex_lock(&g_lock);
+}
+
+static void unlock(void) {
+	pthread_mutex_unlock(&g_lock);
+}
 
 static void on_forked(void) {
 	g_forks++;
+	unlock();
 }
 
+// A fork while another thread holds the lock would leave it locked forever
 __attribute__((constructor))
 static void init_forks(void) {
-	pthread_atfork(NULL, NULL, on_forked);
+	pthread_atfork(lock, unlock, on_forked);
 }
 
 /*
@@ -104,6 +115,7 @@ static void track_alloc(void *ptr, size_t size, int forks, const char *file, int
 	if (!node) {
 		fprintf(stderr, CST_BRED"CST: Failed to allocate tracking node\n"CST_RES);
 		cst_set_failed();
+		unlock(); // The leak report on exit needs it
 		exit(EXIT_FAILURE);
 	}
 	
@@ -140,6 +152,7 @@ static cst_alloc *find_alloc(const void *ptr, const char *file, int line) {
 		fprintf(stderr, CST_BRED"💥 %s "CST_GRAY"-"CST_RED" Double free at %s:%d"CST_RES"\n",
 				CST_TEST_NAME, file, line);
 		cst_set_failed();
+		unlock(); // The leak report on exit needs it
 		exit(EXIT_FAILURE);
 	}
 	return node;
@@ -182,7 +195,9 @@ static void hold_freed(cst_alloc *node) {
 
 // Lets libc check the blocks for corruption
 void cst_release_freed(void) {
+	lock();
 	release_freed(0);
+	unlock();
 }
 
 /*
@@ -191,35 +206,37 @@ void cst_release_freed(void) {
 
 void* cst_malloc_impl(size_t size, const char *file, int line) {
 	void *ptr = malloc(size);
+	lock();
 	track_alloc(ptr, size, g_forks, file, line);
+	unlock();
 	return ptr;
 }
 
 void* cst_calloc_impl(size_t nmemb, size_t size, const char *file, int line) {
 	void *ptr = calloc(nmemb, size);
+	lock();
 	track_alloc(ptr, nmemb * size, g_forks, file, line);
+	unlock();
 	return ptr;
 }
 
 void* cst_realloc_impl(void *ptr, size_t size, const char *file, int line) {
-	cst_alloc *node = ptr ? find_alloc(ptr, file, line) : NULL;
-	void *new_ptr;
-
 	if (ptr && size == 0) {
 		cst_free_impl(ptr, file, line);
 		return NULL;
 	}
-	if (!node) {
-		new_ptr = realloc(ptr, size);
-		track_alloc(new_ptr, size, g_forks, file, line);
-		return new_ptr;
+
+	lock();
+	cst_alloc *node = ptr ? find_alloc(ptr, file, line) : NULL;
+	void *new_ptr = node ? malloc(size) : realloc(ptr, size);
+	if (new_ptr) { // Otherwise the original block is still valid
+		track_alloc(new_ptr, size, node ? node->forks : g_forks, file, line);
+		if (node) {
+			memcpy(new_ptr, ptr, node->size < size ? node->size : size);
+			hold_freed(node);
+		}
 	}
-	new_ptr = malloc(size);
-	if (!new_ptr)
-		return NULL; // The original block is still valid
-	memcpy(new_ptr, ptr, node->size < size ? node->size : size);
-	track_alloc(new_ptr, size, node->forks, file, line);
-	hold_freed(node);
+	unlock();
 	return new_ptr;
 }
 
@@ -227,11 +244,13 @@ void cst_free_impl(void *ptr, const char *file, int line) {
 	if (!ptr)
 		return;
 
+	lock();
 	cst_alloc *node = find_alloc(ptr, file, line);
 	if (node)
 		hold_freed(node);
 	else
 		free(ptr);
+	unlock();
 }
 
 /*
@@ -245,7 +264,10 @@ static cst_alloc *next_leak(cst_alloc *node) {
 }
 
 bool cst_has_leaks(void) {
-	return next_leak(g_allocs.newest) != NULL;
+	lock();
+	bool leaks = next_leak(g_allocs.newest) != NULL;
+	unlock();
+	return leaks;
 }
 
 void cst_print_leaks(void) {
@@ -257,20 +279,24 @@ void cst_print_leaks(void) {
 	
 	fprintf(stderr, CST_BRED"💧 %s "CST_GRAY"-"CST_RED" Memory leaks detected"CST_GRAY":"CST_RES"\n", CST_TEST_NAME);
 	
+	lock();
 	for (cst_alloc *a = next_leak(g_allocs.newest); a; a = next_leak(a->next)) {
 		fprintf(stderr, CST_GRAY"  - "CST_BRED"%zu bytes "CST_RED"at %s:%d"CST_RES"\n",
 				a->size, a->file, a->line);
 		total_leaked += a->size;
 		leak_count++;
 	}
+	unlock();
 	
 	fprintf(stderr, CST_BRED"  Total: %zu bytes in %zu allocation(s)"CST_RES"\n",
 			total_leaked, leak_count);
 }
 
 void cst_reset_memcheck(void) {
+	lock();
 	while (g_allocs.newest)
 		forget_alloc(g_allocs.newest);
+	unlock();
 }
 
 /*
