@@ -258,7 +258,7 @@ static void cst_run_test_category(const char *name, size_t *failed)
 	cst_run_hook(CST_AFTER_ALL, name);
 }
 
-static int	cst_run_tests()
+static size_t	cst_run_tests()
 {
 	size_t	failed = 0;
 	size_t	total = 0;
@@ -279,7 +279,7 @@ static int	cst_run_tests()
 	else
 		printf(CST_BRED "\n❌ Failed " CST_BYELLOW "%zu" CST_GRAY "/" CST_YELLOW "%zu" CST_BRED " test(s)", failed, total);
 	printf(CST_GRAY " - " CST_YELLOW "%zums" CST_RES "\n", (cst_now_ms() - CST_START_DATE));
-	return (failed);
+	return failed;
 }
 
 /*
@@ -373,5 +373,6 @@ int main(int argc, char **argv)
 	}
 	if (CST_SIGHANDLER)
 		cst_init_sighandler();
-	cst_exit(NULL, cst_run_tests());
+	size_t failed = cst_run_tests();
+	cst_exit(NULL, failed > 255 ? 255 : failed); // Only 8 bits get to the shell, 256 would be a success
 }
