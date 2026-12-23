@@ -10,6 +10,7 @@
 #include <sys/mman.h>
 #include <sys/wait.h>
 #include <ctype.h>
+#include <errno.h>
 
 /*
  - cst_sighandler.c
@@ -346,12 +347,13 @@ void cst_register_test(const char *category, const char *name, long timeout, voi
  */
 
 static void get_timeout(const char *timeout) {
-	long	ms = atol(timeout);
+	char	*end;
 
-	for (size_t i = 0; timeout[i] != '\0'; i++)
-		if (!isdigit(timeout[i]))
-			cst_exit("Invalid -timeout value. Zero or a positive number is required", 1);
-	CST_TIMEOUT_MS = ms < 0 ? 0 : ms;
+	errno = 0;
+	CST_TIMEOUT_MS = strtol(timeout, &end, 10);
+	// strtol would also take spaces and signs
+	if (!isdigit((unsigned char) timeout[0]) || *end != '\0' || errno == ERANGE)
+		cst_exit("Invalid -timeout value. Zero or a positive number is required", 1);
 }
 
 int main(int argc, char **argv) {
@@ -366,7 +368,7 @@ int main(int argc, char **argv) {
 			CST_DO_BACKTRACE = false;
 		else if (strcmp(arg, "-nosig") == 0 || strcmp(arg, "-nosighandler") == 0)
 			CST_SIGHANDLER = false;
-		else if (strcmp(arg, "-timeout=") == 0)
+		else if (strncmp(arg, "-timeout=", 9) == 0)
 			get_timeout(arg + 9);
 		else
 			printf(CST_GRAY"["CST_BYELLOW"CST"CST_GRAY"] "CST_YELLOW"Ignored unknown argument"CST_GRAY": "CST_BYELLOW"%s"CST_RES"\n", arg);
