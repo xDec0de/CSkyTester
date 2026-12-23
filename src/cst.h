@@ -172,6 +172,9 @@ void cst_print_fail_end(const char *func);
 
 bool cst_str_equals(const char *s1, const char *s2);
 
+// Printing NULL with %s is undefined, compilers may even refuse to build it
+#define __CST_STR(str) ((str) != NULL ? (str) : "(null)")
+
 /*
  - Assertions - NULL
  */
@@ -302,27 +305,27 @@ bool cst_str_equals(const char *s1, const char *s2);
 #define ASSERT_STR_EQUALS(expr, expected) do {\
 	char *cst_actual = (expr);\
 	char *cst_expected = (expected);\
-	CST_ASSERT(cst_str_equals(cst_actual, cst_expected), expr, fprintf(stderr, "Got \"%s\" when expecting \"%s\"", cst_actual, cst_expected));\
+	CST_ASSERT(cst_str_equals(cst_actual, cst_expected), expr, fprintf(stderr, "Got \"%s\" when expecting \"%s\"", __CST_STR(cst_actual), __CST_STR(cst_expected)));\
 } while (0)
 
 #define ASSERT_STR_EQUALS_FREE(expr, expected) do {\
 	char *cst_actual = (expr);\
 	char *cst_expected = (expected);\
 	bool cst_result = cst_str_equals(cst_actual, cst_expected);\
-	CST_ASSERT_FREE(cst_actual, cst_result, expr, fprintf(stderr, "Got \"%s\" when expecting \"%s\"", cst_actual, cst_expected));\
+	CST_ASSERT_FREE(cst_actual, cst_result, expr, fprintf(stderr, "Got \"%s\" when expecting \"%s\"", __CST_STR(cst_actual), __CST_STR(cst_expected)));\
 } while (0)
 
 #define ASSERT_STR_NOT_EQUALS(expr, expected) do {\
 	char *cst_actual = (expr);\
 	char *cst_expected = (expected);\
-	CST_ASSERT(!(cst_str_equals(cst_actual, cst_expected)), expr, fprintf(stderr, "Got \"%s\" when expecting NOT \"%s\"", cst_actual, cst_expected));\
+	CST_ASSERT(!(cst_str_equals(cst_actual, cst_expected)), expr, fprintf(stderr, "Got \"%s\" when expecting NOT \"%s\"", __CST_STR(cst_actual), __CST_STR(cst_expected)));\
 } while (0)
 
 #define ASSERT_STR_NOT_EQUALS_FREE(expr, expected) do {\
 	char *cst_actual = (expr);\
 	char *cst_expected = (expected);\
 	bool cst_result = !cst_str_equals(cst_actual, cst_expected);\
-	CST_ASSERT_FREE(cst_actual, cst_result, expr, fprintf(stderr, "Got \"%s\" when expecting NOT \"%s\"", cst_actual, cst_expected));\
+	CST_ASSERT_FREE(cst_actual, cst_result, expr, fprintf(stderr, "Got \"%s\" when expecting NOT \"%s\"", __CST_STR(cst_actual), __CST_STR(cst_expected)));\
 } while (0)
 
 /*
