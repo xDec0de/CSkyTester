@@ -8,9 +8,11 @@
 #include <unistd.h>
 #include <limits.h>
 #include <sys/mman.h>
+#include <sys/prctl.h>
 #include <sys/wait.h>
 #include <ctype.h>
 #include <errno.h>
+#include <dirent.h>
 
 /*
  - cst_sighandler.c
@@ -59,7 +61,7 @@ static cst_hook	*CST_BEFORE_EACH = NULL;
 static bool		CST_SIGHANDLER = true;
 static pid_t	CST_TEST_PID = 0; // Only set on the test's process
 static long		CST_TIMEOUT_MS = 0;
-static cst_outcome	*CST_OUTCOME = NULL; // Shared with the test's process
+static cst_outcome	*CST_OUTCOME = NULL; // Shared with the test's processes
 
 /*
  - Exposed variables
@@ -75,14 +77,14 @@ bool	cst_is_on_test(void) {
 	return CST_TEST_PID != 0;
 }
 
-// Forks made by the tested code don't get to decide
-static void cst_set_outcome(cst_outcome outcome) {
-	if (getpid() == CST_TEST_PID)
-		*CST_OUTCOME = outcome;
+bool	cst_is_on_fork(void) {
+	return cst_is_on_test() && getpid() != CST_TEST_PID;
 }
 
+// Any process of the test can fail it, but only the test itself can pass
 void	cst_set_failed(void) {
-	cst_set_outcome(CST_FAILED);
+	if (cst_is_on_test())
+		*CST_OUTCOME = CST_FAILED;
 }
 
 /*
@@ -188,8 +190,10 @@ static void cst_run_hook(cst_hook *lst, const char *category) {
 
 // An exit code of 0 is not enough, the tested code may have called exit(0)
 static bool cst_test_passed(const cst_test *test, int status) {
-	if (status == 0 && *CST_OUTCOME == CST_PASSED)
+	if (status == 0 && *CST_OUTCOME == CST_PASSED) {
+		fprintf(stderr, CST_GREEN"✅ %s\n"CST_RES, test->name);
 		return true;
+	}
 	if (*CST_OUTCOME == CST_FAILED)
 		return false;
 	if (WIFSIGNALED(status))
@@ -201,50 +205,123 @@ static bool cst_test_passed(const cst_test *test, int status) {
 	return false;
 }
 
-static bool cst_run_test(cst_test *test) {
-	pid_t	pid;
+static void cst_start_test(const cst_test *test) {
+	void (*func)(void) = test->func;
 
+	CST_TEST_PID = getpid();
+	CST_TEST_NAME = (char *) test->name;
+	cst_free();
+	func();
+	cst_check_leaks_before_exit();
+	cst_release_freed();
+	if (!cst_is_on_fork())
+		__sync_bool_compare_and_swap(CST_OUTCOME, CST_RUNNING, CST_PASSED); // Unless a fork failed
+	exit(EXIT_SUCCESS);
+}
+
+/*
+ - Timeouts. Process groups would be simpler, but shells need to manage their own
+ */
+
+static pid_t cst_parent_of(const char *pid) {
+	char	path[64];
+	char	stat[512];
+	int		parent = 0;
+
+	snprintf(path, sizeof(path), "/proc/%s/stat", pid);
+	FILE *file = fopen(path, "r");
+	if (file == NULL)
+		return 0;
+	stat[fread(stat, 1, sizeof(stat) - 1, file)] = '\0';
+	fclose(file);
+	char *name_end = strrchr(stat, ')'); // The name could have anything on it
+	if (name_end != NULL)
+		sscanf(name_end, ") %*c %d", &parent);
+	return parent;
+}
+
+static void cst_signal_children(int signum) {
+	DIR *proc = opendir("/proc");
+
+	if (proc == NULL)
+		return;
+	for (struct dirent *entry = readdir(proc); entry != NULL; entry = readdir(proc))
+		if (isdigit((unsigned char) entry->d_name[0]) && cst_parent_of(entry->d_name) == getpid())
+			kill(atoi(entry->d_name), signum);
+	closedir(proc);
+}
+
+// Killing a process leaves its children to this one, so it goes on until there are none.
+// SIGVTALRM lets them write what they printed, SIGKILL is for those that don't answer
+static void cst_kill_children(void) {
+	size_t	start = cst_now_ms();
+	size_t	elapsed = 0;
+	pid_t	res;
+
+	while (elapsed < 1000) { // Those of another user can't be killed
+		cst_signal_children(elapsed < 100 ? SIGVTALRM : SIGKILL);
+		usleep(1000);
+		while ((res = waitpid(-1, NULL, WNOHANG)) > 0);
+		if (res == -1)
+			return;
+		elapsed = cst_now_ms() - start;
+	}
+}
+
+// Waits for the test and for every process that it leaves behind
+static bool cst_watch_test(const cst_test *test) {
+	int		status = 0;
+	int		ec;
+	pid_t	res;
+	size_t	start = cst_now_ms();
+
+	prctl(PR_SET_CHILD_SUBREAPER, 1); // Adopts them when their parent dies
+	pid_t pid = fork();
+	if (pid == -1)
+		cst_exit("Failed to fork", 2);
+	if (pid == 0)
+		cst_start_test(test);
+	while ((res = waitpid(-1, &ec, test->timeout > 0 ? WNOHANG : 0)) != -1) {
+		if (res == pid)
+			status = ec;
+		if (res != 0)
+			continue;
+		if ((cst_now_ms() - start) >= (size_t) test->timeout) {
+			bool finished = *CST_OUTCOME == CST_PASSED;
+			cst_kill_children();
+			cst_print_crashes();
+			printf(CST_BRED"❌ %s "CST_GRAY"-"CST_RED" Timed out (%ld ms)%s\n"CST_RES, test->name, test->timeout,
+				finished ? " waiting for its child processes" : "");
+			return false;
+		}
+		usleep(50);
+	}
+	cst_print_crashes();
+	return cst_test_passed(test, status);
+}
+
+// Watched from another process, as the runner may have its own children (Made by hooks)
+static bool cst_run_test(cst_test *test) {
+	int	ec = 0;
+
+	test->executed = true;
+	if (test->timeout < 0)
+		test->timeout = CST_TIMEOUT_MS;
 	*CST_OUTCOME = CST_RUNNING;
 	fflush(stdout);
-	pid = fork();
+	pid_t pid = fork();
 	if (pid == -1)
 		cst_exit("Failed to fork", 2);
 	if (pid == 0) {
-		void (*func)(void) = test->func;
-		CST_TEST_PID = getpid();
-		CST_TEST_NAME = (char *) test->name;
-		cst_free();
-		func();
-		cst_check_leaks_before_exit();
-		cst_release_freed();
-		fprintf(stderr, CST_GREEN"✅ %s\n"CST_RES, CST_TEST_NAME);
-		cst_set_outcome(CST_PASSED);
-		exit(EXIT_SUCCESS);
-	} else {
-		int ec = 0;
-		test->executed = true;
-		if (test->timeout < 0)
-			test->timeout = CST_TIMEOUT_MS;
-		if (test->timeout <= 0) {
-			waitpid(pid, &ec, 0);
-			return cst_test_passed(test, ec);
-		}
-		size_t start = cst_now_ms();
-		while (true) {
-			pid_t res = waitpid(pid, &ec, WNOHANG);
-			if (res == -1)
-				cst_exit("waitpid failed", 3);
-			else if (res > 0)
-				return cst_test_passed(test, ec);
-			if ((cst_now_ms() - start) >= (size_t) test->timeout) {
-				kill(pid, SIGKILL);
-				waitpid(pid, &ec, 0);
-				printf(CST_BRED"❌ %s "CST_GRAY"-"CST_RED" Timed out (%ld ms)\n"CST_RES, test->name, test->timeout);
-				return false;
-			}
-			usleep(50);
-		}
+		bool passed = cst_watch_test(test);
+		fflush(stdout);
+		_exit(passed ? EXIT_SUCCESS : EXIT_FAILURE);
 	}
+	waitpid(pid, &ec, 0);
+	if (WIFSIGNALED(ec))
+		printf(CST_BRED"💥 %s "CST_GRAY"-"CST_RED" The process watching it was killed by signal %i (%s)\n"CST_RES,
+			test->name, WTERMSIG(ec), strsignal(WTERMSIG(ec)));
+	return ec == 0;
 }
 
 static void cst_run_test_category(const char *name, size_t *failed) {
@@ -258,7 +335,6 @@ static void cst_run_test_category(const char *name, size_t *failed) {
 			cst_run_hook(CST_BEFORE_EACH, NULL);
 			if (!cst_run_test(test))
 				(*failed)++;
-			cst_print_crashes();
 			cst_run_hook(CST_AFTER_EACH, name);
 			cst_run_hook(CST_AFTER_EACH, NULL);
 		}

@@ -11,6 +11,7 @@
  - From cst.c
  */
 
+bool	cst_is_on_fork(void);
 void	cst_set_failed(void);
 
 /*
@@ -324,4 +325,6 @@ __attribute__((destructor))
 static void cst_report_leaks(void) {
 	// This only runs if the process exits without calling cst_check_leaks_before_exit
 	cst_print_leaks();
+	if (cst_is_on_fork() && cst_has_leaks())
+		cst_set_failed();
 }

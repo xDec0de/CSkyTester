@@ -10,6 +10,7 @@
  */
 
 bool	cst_is_on_test(void);
+bool	cst_is_on_fork(void);
 void	cst_set_failed(void);
 
 /*
@@ -36,12 +37,14 @@ typedef struct cst_crash {
 	cst_crash_state state;
 	int signum;
 	char name[256];
+	bool on_fork;
 	bool has_backtrace;
 	int size;
 	cst_frame frames[CST_MAX_BT];
 } cst_crash;
 
 static cst_crash *g_crashes = NULL; // Shared with the tests' processes
+static pid_t g_runner = 0;
 
 static cst_crash *new_crash(void) {
 	for (int i = 0; i < CST_MAX_CRASHES; i++)
@@ -57,8 +60,8 @@ void cst_print_crashes(void) {
 		cst_crash *crash = &g_crashes[i];
 		if (__atomic_load_n(&crash->state, __ATOMIC_ACQUIRE) != CST_CRASH_READY)
 			continue;
-		fprintf(stderr, CST_BRED"💥 %s "CST_GRAY"-"CST_RED" Crashed with signal %i (%s)\n"CST_RES,
-			crash->name, crash->signum, strsignal(crash->signum));
+		fprintf(stderr, CST_BRED"💥 %s "CST_GRAY"-"CST_RED" Crashed with signal %i (%s)%s\n"CST_RES,
+			crash->name, crash->signum, strsignal(crash->signum), crash->on_fork ? " on a child process" : "");
 		if (crash->has_backtrace)
 			cst_bt_print(crash->frames, crash->size);
 		__atomic_store_n(&crash->state, CST_CRASH_FREE, __ATOMIC_RELEASE);
@@ -76,7 +79,7 @@ static void die_from(int signum) {
 }
 
 static void on_terminate(int signum) {
-	if (cst_is_on_test()) {
+	if (getpid() != g_runner) {
 		die_from(signum);
 		return;
 	}
@@ -93,6 +96,11 @@ static void write_pending_stdout(void) {
 	stdout->_IO_write_ptr = stdout->_IO_write_base; // Valgrind would write it again
 }
 
+static void on_timeout(int signum) {
+	write_pending_stdout();
+	die_from(signum);
+}
+
 // Only async-signal-safe functions here, anything else could hang
 static void on_crash(int signum) {
 	cst_crash *crash = new_crash();
@@ -103,6 +111,7 @@ static void on_crash(int signum) {
 	}
 	crash->signum = signum;
 	strncpy(crash->name, CST_TEST_NAME, sizeof(crash->name) - 1);
+	crash->on_fork = cst_is_on_fork();
 	crash->has_backtrace = CST_DO_BACKTRACE;
 	crash->size = 0;
 	__atomic_store_n(&crash->state, CST_CRASH_READY, __ATOMIC_RELEASE);
@@ -146,12 +155,14 @@ void cst_init_sighandler(void) {
 	}
 	backtrace(&addr, 1); // The first call loads a library, which isn't safe on a handler
 	init_stack();
+	g_runner = getpid();
 	// Crash signals
 	handle(SIGABRT, on_crash);
 	handle(SIGFPE,  on_crash);
 	handle(SIGILL,  on_crash);
 	handle(SIGSEGV, on_crash);
 	handle(SIGBUS,  on_crash);
+	handle(SIGVTALRM, on_timeout);
 	// Interruptions / terminations
 	handle(SIGINT,  on_terminate);
 	handle(SIGTERM, on_terminate);
