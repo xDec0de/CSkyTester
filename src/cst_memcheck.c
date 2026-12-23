@@ -46,7 +46,6 @@ static cst_alloc_list g_allocs;
 static cst_alloc_list g_freed;
 static size_t g_held = 0;
 static cst_alloc *g_buckets[CST_BUCKETS];
-static bool g_memcheck_enabled = true;
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER; // Taken by the public API only
 static int g_forks = 0; // How many forks away from the runner this process is
 
@@ -108,7 +107,7 @@ static void list_remove(cst_alloc_list *list, cst_alloc *node) {
  */
 
 static void track_alloc(void *ptr, size_t size, int forks, const char *file, int line) {
-	if (!ptr || !g_memcheck_enabled)
+	if (!ptr || !CST_MEMCHECK)
 		return;
 	
 	cst_alloc *node = malloc(sizeof(cst_alloc));
@@ -264,6 +263,8 @@ static cst_alloc *next_leak(cst_alloc *node) {
 }
 
 bool cst_has_leaks(void) {
+	if (!CST_MEMCHECK)
+		return false;
 	lock();
 	bool leaks = next_leak(g_allocs.newest) != NULL;
 	unlock();
@@ -304,9 +305,6 @@ void cst_reset_memcheck(void) {
  */
 
 void cst_check_leaks_before_exit(void) {
-	if (!g_memcheck_enabled)
-		return;
-	
 	if (cst_has_leaks()) {
 		cst_print_leaks();
 		
@@ -325,6 +323,5 @@ void cst_check_leaks_before_exit(void) {
 __attribute__((destructor))
 static void cst_report_leaks(void) {
 	// This only runs if the process exits without calling cst_check_leaks_before_exit
-	if (g_memcheck_enabled)
-		cst_print_leaks();
+	cst_print_leaks();
 }

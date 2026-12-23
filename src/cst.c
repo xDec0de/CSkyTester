@@ -55,7 +55,6 @@ static cst_hook	*CST_AFTER_ALL = NULL;
 static cst_hook	*CST_AFTER_EACH = NULL;
 static cst_hook	*CST_BEFORE_ALL = NULL;
 static cst_hook	*CST_BEFORE_EACH = NULL;
-static bool		CST_MEMCHECK = true;
 static bool		CST_SIGHANDLER = true;
 static pid_t	CST_TEST_PID = 0; // Only set on the test's process
 static long		CST_TIMEOUT_MS = 0;
@@ -69,6 +68,7 @@ char	*CST_TEST_NAME			= "";
 char	*CST_FAIL_TIP			= NULL;
 bool	CST_SHOW_FAIL_DETAILS	= true;
 bool	CST_DO_BACKTRACE		= true;
+bool	CST_MEMCHECK			= true;
 
 bool	cst_is_on_test(void) {
 	return CST_TEST_PID != 0;

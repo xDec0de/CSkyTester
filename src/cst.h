@@ -42,6 +42,15 @@ extern char	*CST_FAIL_TIP;
 
 extern bool	CST_DO_BACKTRACE;
 
+/**
+ * @brief Whether to track allocations. While `false`, new allocations are
+ * not tracked and leaks are not reported. Can be changed at any time,
+ * allocations made before that are still tracked.
+ *
+ * Default: `true`, unless CST runs with `-nomem`
+ */
+extern bool	CST_MEMCHECK;
+
 /*
  - Backtraces
  */
