@@ -366,7 +366,7 @@ int main(int argc, char **argv) {
 			CST_MEMCHECK = false;
 		else if (strcmp(arg, "-nobt") == 0 || strcmp(arg, "-nobacktrace") == 0)
 			CST_DO_BACKTRACE = false;
-		else if (strcmp(arg, "-nosig") == 0 || strcmp(arg, "-nosighandler") == 0)
+		else if (strcmp(arg, "-nosig") == 0 || strcmp(arg, "-nosignal") == 0 || strcmp(arg, "-nosighandler") == 0)
 			CST_SIGHANDLER = false;
 		else if (strncmp(arg, "-timeout=", 9) == 0)
 			get_timeout(arg + 9);
