@@ -60,7 +60,7 @@ static cst_hook	*CST_BEFORE_ALL = NULL;
 static cst_hook	*CST_BEFORE_EACH = NULL;
 static bool		CST_SIGHANDLER = true;
 static pid_t	CST_TEST_PID = 0; // Only set on the test's process
-static long		CST_TIMEOUT_MS = 0;
+static long		CST_TIMEOUT_MS = 10000; // A stuck suite can cost real money on CI
 static cst_outcome	*CST_OUTCOME = NULL; // Shared with the test's processes
 
 /*
