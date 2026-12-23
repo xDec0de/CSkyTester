@@ -166,6 +166,17 @@ void cst_print_fail_end(const char *func);
 #define __CST_ASSERT_EQ(type, fmt, expr, expected) __CST_ASSERT_CMP(type, fmt, expr, ==, "", expected)
 #define __CST_ASSERT_NE(type, fmt, expr, expected) __CST_ASSERT_CMP(type, fmt, expr, !=, "NOT ", expected)
 
+#define __CST_ASSERT_APPROX(type, fmt, abs, expr, equal, neg, expected, tol) do {\
+	type cst_actual = (expr);\
+	type cst_expected = (expected);\
+	type cst_tol = (tol);\
+	CST_ASSERT((abs(cst_actual - cst_expected) <= cst_tol) == equal, expr, \
+		fprintf(stderr, "Got " fmt " when expecting " neg fmt " ± " fmt, cst_actual, cst_expected, cst_tol));\
+} while (0)
+
+#define __CST_ASSERT_APPROX_EQ(type, fmt, abs, expr, expected, tol) __CST_ASSERT_APPROX(type, fmt, abs, expr, true, "", expected, tol)
+#define __CST_ASSERT_APPROX_NE(type, fmt, abs, expr, expected, tol) __CST_ASSERT_APPROX(type, fmt, abs, expr, false, "NOT ", expected, tol)
+
 /*
  - Utils - Strings
  */
@@ -236,21 +247,11 @@ bool cst_str_equals(const char *s1, const char *s2);
  - Assertions - Float
  */
 
-#define ASSERT_FLOAT_EQUALS_APPROX(expr, expected, tol) do {\
-	float cst_actual = (expr);\
-	float cst_expected = (expected);\
-	CST_ASSERT(fabsf(cst_actual - cst_expected) <= (tol), expr, \
-		fprintf(stderr, "Got %f when expecting %f ± %f", cst_actual, cst_expected, tol));\
-} while (0)
+#define ASSERT_FLOAT_EQUALS_APPROX(expr, expected, tol) __CST_ASSERT_APPROX_EQ(float, "%f", fabsf, expr, expected, tol)
 
 #define ASSERT_FLOAT_EQUALS(expr, expected) ASSERT_FLOAT_EQUALS_APPROX((expr), (expected), 1e-6f)
 
-#define ASSERT_FLOAT_NOT_EQUALS_APPROX(expr, expected, tol) do {\
-	float cst_actual = (expr);\
-	float cst_expected = (expected);\
-	CST_ASSERT(!(fabsf(cst_actual - cst_expected) <= (tol)), expr, \
-		fprintf(stderr, "Got %f when expecting NOT %f ± %f", cst_actual, cst_expected, tol));\
-} while (0)
+#define ASSERT_FLOAT_NOT_EQUALS_APPROX(expr, expected, tol) __CST_ASSERT_APPROX_NE(float, "%f", fabsf, expr, expected, tol)
 
 #define ASSERT_FLOAT_NOT_EQUALS(expr, expected) ASSERT_FLOAT_NOT_EQUALS_APPROX((expr), (expected), 1e-6f)
 
@@ -258,21 +259,11 @@ bool cst_str_equals(const char *s1, const char *s2);
  - Assertions - Double
  */
 
-#define ASSERT_DOUBLE_EQUALS_APPROX(expr, expected, tol) do {\
-	double cst_actual = (expr);\
-	double cst_expected = (expected);\
-	CST_ASSERT(fabs(cst_actual - cst_expected) <= (tol), expr, \
-		fprintf(stderr, "Got %lf when expecting %lf ± %lf", cst_actual, cst_expected, tol));\
-} while (0)
+#define ASSERT_DOUBLE_EQUALS_APPROX(expr, expected, tol) __CST_ASSERT_APPROX_EQ(double, "%lf", fabs, expr, expected, tol)
 
 #define ASSERT_DOUBLE_EQUALS(expr, expected) ASSERT_DOUBLE_EQUALS_APPROX((expr), (expected), 1e-12)
 
-#define ASSERT_DOUBLE_NOT_EQUALS_APPROX(expr, expected, tol) do {\
-	double cst_actual = (expr);\
-	double cst_expected = (expected);\
-	CST_ASSERT(!(fabs(cst_actual - cst_expected) <= (tol)), expr, \
-		fprintf(stderr, "Got %lf when expecting %lf ± %lf", cst_actual, cst_expected, tol));\
-} while (0)
+#define ASSERT_DOUBLE_NOT_EQUALS_APPROX(expr, expected, tol) __CST_ASSERT_APPROX_NE(double, "%lf", fabs, expr, expected, tol)
 
 #define ASSERT_DOUBLE_NOT_EQUALS(expr, expected) ASSERT_DOUBLE_NOT_EQUALS_APPROX((expr), (expected), 1e-12)
 
@@ -280,21 +271,11 @@ bool cst_str_equals(const char *s1, const char *s2);
  - Assertions - Long double
  */
 
-#define ASSERT_LDOUBLE_EQUALS_APPROX(expr, expected, tol) do {\
-	long double cst_actual = (expr);\
-	long double cst_expected = (expected);\
-	CST_ASSERT(fabsl(cst_actual - cst_expected) <= (tol), expr, \
-		fprintf(stderr, "Got %Lf when expecting %Lf ± %Lf", cst_actual, cst_expected, tol));\
-} while (0)
+#define ASSERT_LDOUBLE_EQUALS_APPROX(expr, expected, tol) __CST_ASSERT_APPROX_EQ(long double, "%Lf", fabsl, expr, expected, tol)
 
 #define ASSERT_LDOUBLE_EQUALS(expr, expected) ASSERT_LDOUBLE_EQUALS_APPROX((expr), (expected), 1e-15L)
 
-#define ASSERT_LDOUBLE_NOT_EQUALS_APPROX(expr, expected, tol) do {\
-	long double cst_actual = (expr);\
-	long double cst_expected = (expected);\
-	CST_ASSERT(!(fabsl(cst_actual - cst_expected) <= (tol)), expr, \
-		fprintf(stderr, "Got %Lf when expecting %Lf ± %Lf", cst_actual, cst_expected, tol));\
-} while (0)
+#define ASSERT_LDOUBLE_NOT_EQUALS_APPROX(expr, expected, tol) __CST_ASSERT_APPROX_NE(long double, "%Lf", fabsl, expr, expected, tol)
 
 #define ASSERT_LDOUBLE_NOT_EQUALS(expr, expected) ASSERT_LDOUBLE_NOT_EQUALS_APPROX((expr), (expected), 1e-15L)
 
