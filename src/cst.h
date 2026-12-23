@@ -179,9 +179,9 @@ bool cst_str_equals(const char *s1, const char *s2);
  - Assertions - NULL
  */
 
-#define ASSERT_NULL(expr) CST_ASSERT((expr) == NULL, expr, fprintf(stderr, "Got NOT NULL when expecting NULL"));
+#define ASSERT_NULL(expr) CST_ASSERT((expr) == NULL, expr, fprintf(stderr, "Got NOT NULL when expecting NULL"))
 
-#define ASSERT_NOT_NULL(expr) CST_ASSERT((expr) != NULL, expr, fprintf(stderr, "Got NULL when expecting NOT NULL"));
+#define ASSERT_NOT_NULL(expr) CST_ASSERT((expr) != NULL, expr, fprintf(stderr, "Got NULL when expecting NOT NULL"))
 
 /*
  - Assertions - Bool
@@ -193,7 +193,7 @@ bool cst_str_equals(const char *s1, const char *s2);
  * 
  * @param expr The expression to evaluate (Generally just a function call).
  */
-#define ASSERT_TRUE(expr) CST_ASSERT(expr, expr, fprintf(stderr, "Got FALSE when expecting TRUE"));
+#define ASSERT_TRUE(expr) CST_ASSERT(expr, expr, fprintf(stderr, "Got FALSE when expecting TRUE"))
 
 /**
  * @brief Asserts that the provided `expr`ession is `false`.
@@ -201,7 +201,7 @@ bool cst_str_equals(const char *s1, const char *s2);
  * 
  * @param expr The expression to evaluate (Generally just a function call).
  */
-#define ASSERT_FALSE(expr) CST_ASSERT(!(expr), expr, fprintf(stderr, "Got TRUE when expecting FALSE"));
+#define ASSERT_FALSE(expr) CST_ASSERT(!(expr), expr, fprintf(stderr, "Got TRUE when expecting FALSE"))
 
 /*
  - Assertions - Integers
