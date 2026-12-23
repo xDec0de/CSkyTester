@@ -63,6 +63,12 @@ extern bool	CST_MEMCHECK;
 # define CST_PATH_MAX 1024
 #endif
 
+typedef struct cst_frame {
+	void *addr;
+	char module[CST_PATH_MAX]; // Empty if it's the executable
+	unsigned long offset; // On the module
+} cst_frame;
+
 void cst_bt_print_current(int skip);
 
 /*

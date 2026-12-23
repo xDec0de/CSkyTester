@@ -17,6 +17,7 @@
  */
 
 void	cst_init_sighandler(void);
+void	cst_print_crashes(void);
 
 /*
  - cst_memcheck.c
@@ -257,6 +258,7 @@ static void cst_run_test_category(const char *name, size_t *failed) {
 			cst_run_hook(CST_BEFORE_EACH, NULL);
 			if (!cst_run_test(test))
 				(*failed)++;
+			cst_print_crashes();
 			cst_run_hook(CST_AFTER_EACH, name);
 			cst_run_hook(CST_AFTER_EACH, NULL);
 		}
