@@ -170,7 +170,8 @@ void cst_print_fail_end(const char *func);
 	type cst_actual = (expr);\
 	type cst_expected = (expected);\
 	type cst_tol = (tol);\
-	CST_ASSERT((abs(cst_actual - cst_expected) <= cst_tol) == equal, expr, \
+	/* Infinity minus itself is NaN, so equal values are checked apart */\
+	CST_ASSERT((cst_actual == cst_expected || abs(cst_actual - cst_expected) <= cst_tol) == equal, expr, \
 		fprintf(stderr, "Got " fmt " when expecting " neg fmt " ± " fmt, cst_actual, cst_expected, cst_tol));\
 } while (0)
 
